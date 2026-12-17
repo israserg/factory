@@ -4,31 +4,36 @@ Runs the "task to production" pipeline. The order of stages is plain code; the w
 
 | # | Stage | Who | What |
 |---|---|---|---|
-| 1 | intake | agent + Jira MCP | take the oldest To Do issue, move it to In Progress and assign it to the owner, write `instructions.md` (a ticket that cannot be implemented at all fails the run, see below) |
+| 1 | intake | agent + GitHub MCP | take the oldest Backlog ticket, check it is clear enough to implement, move it to In Progress, assign the bot, write `instructions.md` |
 | 2 | implement | agent (edit tools) | fresh clone of mynews, branch `task/KEY`, implement, add tests, bump VERSION, build the package |
 | 3 | test_before | code | run tests against the running OLD app; they must fail (only the new tests) |
 | 4 | deploy | agent + deployer MCP | `apply_patch`, then we verify `/version` ourselves |
 | 5 | test_after | code | same tests must pass; otherwise roll back the app |
 | 6 | commit | code | commit on the task branch, fast-forward `main`, push both |
-| 7 | close | agent + Jira MCP | comment with commit and test results, move to Done |
+| 7 | close | agent + GitHub MCP | comment with commit and test results, move to Done |
 
-**Failure handling.** If a task cannot be completed for any reason (agent says it cannot be implemented, tests fail, deploy fails, commit/close fails), the run stops and the pipeline records it on the ticket: a comment with the stage and the reason, the owner set, and the status moved to **Build Broken**. If the new version was already live (stage 5 failure) the app is rolled back first. Tickets in Build Broken are not picked up again. If the move to Build Broken is impossible, a ticket still in To Do is parked in In Progress so the next run cannot loop on it. Problems before a ticket is picked (deployer down, Jira unreachable) leave Jira untouched. A `--dry-run` never writes to Jira.
+**Tickets** are GitHub issues of `mynews` on a user project board, with keys like `GH-4`. Only open issues written by a trusted author are picked up (see [github-mcp](../github-mcp/README.md)). No title format is required.
 
-**Ticket format.** The title of every ticket must contain the target application name (`mynews`, whole word, case-insensitive; e.g. `mynews: show the item count in the header`). This is checked by code in stage 1, before any agent is started: a ticket that does not follow the format fails the run (comment explaining the rule, owner set, status Build Broken) and costs nothing. The name is `app_name` in `config.py`.
+**Readiness check (stage 1).** The agent must answer yes to all three, and restate the task, or nothing is implemented: does the ticket say what to change, is the expected result clear, can an HTTP test tell the old app from the new one. The code enforces this, not only the prompt. A ready ticket gets a comment with the agent's understanding and assumptions; the run continues without waiting for a reply.
 
-**Ownership.** When a ticket is picked it is assigned to the Jira user whose display name is `JIRA_ASSIGNEE_NAME` (default `autong-r2pvi2pl4e`, must be assignable in the project), and it stays assigned when the ticket fails or completes.
+**Failure handling.** Any failure after a ticket is picked, including an unexpected pipeline error, is recorded on it: a comment with the stage and the reason, the bot as assignee, status **Broken Issue** (the issue stays open). If the new version was already live (stage 5 failure) the app is rolled back first. If the move to Broken Issue is impossible, a ticket still in Backlog is parked in In Progress so the next run cannot loop on it. A `--dry-run` never writes to GitHub.
 
-**Preflight** (before anything is touched): the deployer and mynews are up, and, for real runs, the Jira status `Build Broken` exists in the project and the owner account is assignable.
+**Ownership.** The picked ticket is assigned to `GITHUB_ASSIGNEE` (default `israserg-bot`, must be a collaborator of the repository), replacing any other assignee.
+
+**Preflight** (before anything is touched): deployer and mynews are up, the Claude login works (one tiny model call), and for real runs the board has the needed statuses and the bot is assignable.
+
+**Secrets.** Agents, their tests and the deployed app do not receive the GitHub or deployer tokens in their environment (agents keep only the Claude login). This is not a sandbox: code an agent runs can still read `factory/.env` from disk.
 
 ## Prerequisites
-- `factory/.env` with `JIRA_*` and `DEPLOYER_TOKEN`
+- `factory/.env` with `GITHUB_TOKEN` and `DEPLOYER_TOKEN` (see `.env.example`)
+- a Claude login, or `CLAUDE_CODE_OAUTH_TOKEN` from `claude setup-token` for unattended runs
 - deployer running: `scripts/start-deployer.sh`
 - a baseline mynews deployed and running on :8000 (stage 3 needs it)
 - mynews `origin` reachable (stage 2 clones it; stage 6 pushes to it)
 
 ## Usage
 ```
-.venv/bin/python orchestrator/run_pipeline.py --dry-run                 # all stages, no Jira writes, no push
+.venv/bin/python orchestrator/run_pipeline.py --dry-run                 # all stages, no GitHub writes, no push
 .venv/bin/python orchestrator/run_pipeline.py                           # full run
 .venv/bin/python orchestrator/run_pipeline.py --run-id X --only 3       # re-run one stage from saved state
 .venv/bin/python orchestrator/run_pipeline.py --run-id X --from 4       # continue from a stage

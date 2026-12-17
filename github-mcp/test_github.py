@@ -71,7 +71,7 @@ def test_refuses_untrusted_or_off_board_issue(one, msg):
         client(one=one).get_issue("GH-1")
 
 
-@pytest.mark.parametrize("key", ["KAN-1", "GH-0", "1", "GH-1/../2"])
+@pytest.mark.parametrize("key", ["ABC-1", "GH-0", "1", "GH-1/../2"])
 def test_bad_key(key):
     with pytest.raises(GitHubError, match="invalid ticket key"):
         client().get_issue(key)
@@ -86,7 +86,7 @@ def test_transition_matches_status_ignoring_case():
 
 def test_transition_unknown_status():
     with pytest.raises(GitHubError, match="no status"):
-        client(sent=[]).transition("GH-1", "Build Broken")
+        client(sent=[]).transition("GH-1", "No Such Status")
 
 
 def test_assign_detects_silently_ignored_user():

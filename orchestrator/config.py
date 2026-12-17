@@ -12,7 +12,7 @@ MYNEWS = Path(os.environ.get("MYNEWS_REPO", ROOT / "mynews"))
 
 
 # Never handed to agents, their tests or the deployed app: those run code written from ticket text.
-SECRET_ENV = ("GITHUB_TOKEN", "JIRA_TOKEN", "JIRA_EMAIL", "DEPLOYER_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN")
+SECRET_ENV = ("GITHUB_TOKEN", "DEPLOYER_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN")
 
 
 def clean_env(keep: tuple[str, ...] = ()) -> dict[str, str]:

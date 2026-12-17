@@ -1,5 +1,7 @@
 # Plan: "Task to Production" with Claude agents + MCP (learning project)
 
+> **2026-12-17:** tickets moved from Jira to GitHub Projects and the code from Windows to WSL/Linux. Sections 1-6 are the original design and history (Jira, Windows paths); for the current behavior see M8 and the READMEs. The last Jira version is tagged `JIRA_READY`.
+
 Personal education project. Local only, no production concerns. Goal: learn Claude CLI (headless), MCP servers/clients, and agent orchestration.
 
 ## 1. Tech choices (keep it simple)
@@ -164,6 +166,15 @@ claude -p "<prompt>" --output-format json --mcp-config mcp\jira.json --strict-mc
 - Presentation look (2026-11-20): page width 75% of the window, smaller left-aligned RUN button, and a connected pipeline row (Preparing, 7 steps, Finish) with a blinking green border + timer on the running step, green/red/orange end states. Progress state is computed server-side from log lines (4 new offline tests); checked visually with headless Edge screenshots (idle, running, done, failed; 1700/1280/1024 px) against a throwaway console on :8811 driven by the fake pipeline.
 - Demo buttons (2026-11-20): **Start Mynews** (via the deployer's `restart` tool; needs the deployer up) and **Start Deployer MCP** (detached background process). Verified by hand through the API (down -> start deployer -> start mynews -> already-running messages); no automated tests by choice.
 - Verified: 9 offline tests with a fake pipeline; a real dry run through the HTTP API ended "nothing to do" (empty To Do). Not shown: progress inside an agent stage (it is one `claude -p` call; streaming `stream-json` would allow it); no Stop button.
+
+**M8: GitHub Projects instead of Jira: DONE (2026-12-17)**
+- `github-mcp/` replaces `jira-mcp/`. Tickets are `mynews` issues on user project #1; keys `GH-<n>`; statuses Backlog / In Progress / Done / Broken Issue; bot `israserg-bot` is the only assignee.
+- Own MCP server over the GitHub REST and GraphQL APIs; a user-owned project needs a classic token.
+- Dropped the "title must contain mynews" rule (the repository now identifies the app). Added a readiness check in intake (what to change, expected result, testable) enforced by code.
+- Because the repository is public: trusted authors only, scrubbed comments, tokens kept out of agent, test and app environments.
+- Real runs: a placeholder ticket and "Make the app better" went to Broken Issue; "Show the app version in the page footer" reached Done (mynews 0.12.0).
+- Learnings: a successful API call can be a no-op (GitHub ignores an unassignable user; POSTing an assignee adds rather than replaces); check prompt placeholders on the template, not after inserting ticket text; catch unexpected errors too, or the ticket is left In Progress.
+- Later: an "In Review" stage with a pull request and the Claude review app.
 
 ## 5. Key risks / things to decide as we go
 

@@ -22,7 +22,7 @@ import httpx
 REQUIRED_FILES = ("app/main.py", "VERSION", "requirements.txt")
 ROOT = Path(__file__).resolve().parents[2]   # holds factory/, mynews/ and runtime/ side by side
 # Not passed on to the app or to pip: the app is code an agent wrote.
-SECRET_ENV = ("GITHUB_TOKEN", "JIRA_TOKEN", "JIRA_EMAIL", "DEPLOYER_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN")
+SECRET_ENV = ("GITHUB_TOKEN", "DEPLOYER_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN")
 
 
 def _clean_env() -> dict[str, str]:
