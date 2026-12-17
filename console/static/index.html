@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Run console</title>
+  <title>Mynews app: task to production demo</title>
   <style>
     :root { --bg:#f6f7f9; --fg:#1d2330; --dim:#8a93a5; --card:#fff; --line:#e3e6ec; --idle:#c3c8d2;
             --ok:#1a7f4b; --err:#c62828; --warn:#a15c00; --step:#0b57d0; --btn:#1a7f4b; --btnh:#146b3e; }
@@ -16,16 +16,16 @@
     main { width: max(75vw, 720px); max-width: 100%; margin: 0 auto; padding: 24px 16px 40px; }
     @media (max-width: 1100px) { main { width: 100%; } }   /* small screens: use the full width */
     h1 { font-size: 1.1rem; margin: 0 0 18px; font-weight: 600; color: var(--dim); }
-    .pills { display:flex; gap:8px; flex-wrap:wrap; margin-bottom: 18px; }
-    .pill { font-size:.8rem; padding:3px 10px; border-radius:999px; border:1px solid var(--line); background:var(--card); }
-    .pill.up::before, .pill.down::before { content:""; display:inline-block; width:8px; height:8px; border-radius:50%;
-                                           margin-right:6px; background:var(--dim); }
-    .pill.up::before { background: var(--ok); } .pill.down::before { background: var(--err); }
-    .services { display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin: -6px 0 18px; }
+    h1 a, #history a { color: var(--step); }
+    .services { display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-bottom: 18px; }
     .svc { font: inherit; font-size:.85rem; padding:5px 14px; border-radius:8px; cursor:pointer; color:var(--fg);
            background:var(--card); border:1px solid var(--line); }
+    .svc::before { content:""; display:inline-block; width:8px; height:8px; border-radius:50%; margin-right:8px;
+                   background:var(--dim); }
+    .svc.up::before { background: var(--ok); } .svc.down::before { background: var(--err); }
     .svc:hover:not(:disabled) { border-color: var(--step); }
     .svc:disabled { opacity:.45; cursor:default; }
+    .note { font-size:.8rem; color:var(--dim); }
     #svcmsg { font-size:.85rem; } #svcmsg.ok { color:var(--ok); } #svcmsg.err { color:var(--err); }
 
     .runrow { display:flex; align-items:center; gap:18px; flex-wrap:wrap; }
@@ -71,18 +71,25 @@
     #log .ok { color: var(--ok); } #log .error { color: var(--err); font-weight:600; }
     #log .warn { color: var(--warn); } #log .dim { color: var(--dim); }
     #log .empty { color: var(--dim); }
+    h2 { font-size:.95rem; margin: 22px 0 8px; font-weight:600; }
+    #history { background:var(--card); border:1px solid var(--line); border-radius:12px; max-height: 320px; overflow:auto; }
+    #history table { width:100%; border-collapse:collapse; font-size:.85rem; }
+    #history th, #history td { text-align:left; vertical-align:top; padding:6px 12px; border-bottom:1px solid var(--line); }
+    #history th { position:sticky; top:0; background:var(--card); color:var(--dim); font-weight:600; }
+    #history td.when, #history td.res { white-space:nowrap; }
+    #history td.done { color:var(--ok); } #history td.failed { color:var(--err); font-weight:600; }
+    #history td.stopped, #history td.partial { color:var(--warn); }
+    #history td:nth-child(2) { width:30%; }
+    #history .empty { color:var(--dim); padding:10px 14px; }
   </style>
 </head>
 <body>
 <main>
-  <h1>mynews: task to production</h1>
-  <div class="pills">
-    <span class="pill" id="p-deployer">deployer</span>
-    <span class="pill" id="p-mynews">mynews</span>
-  </div>
+  <h1><a href="http://127.0.0.1:8000/" target="_blank" rel="noopener">Mynews app</a>: task to production demo</h1>
   <div class="services">
-    <button class="svc" id="start-mynews">Start Mynews</button>
-    <button class="svc" id="start-deployer">Start Deployer MCP</button>
+    <button class="svc" id="svc-mynews" disabled>Mynews</button>
+    <button class="svc" id="svc-deployer" disabled>Deployer MCP</button>
+    <span class="note">GitHub MCP: started by each agent stage, nothing to start or stop</span>
     <span id="svcmsg"></span>
   </div>
 
@@ -95,6 +102,9 @@
 
   <div id="status"><span class="badge" id="badge">idle</span><span id="statustext"></span></div>
   <div id="log"><div class="empty">The progress log will appear here.</div></div>
+
+  <h2>Run history</h2>
+  <div id="history"></div>
 </main>
 
 <script>
@@ -183,47 +193,88 @@
       next = s.next; gen = s.gen;
       renderPipeline(s.progress);
       setStatus(s.status);
+      if (s.status !== lastStatus) { lastStatus = s.status; refreshHistory(); }
       delay = s.status === "running" ? 700 : 3000;
     } catch (e) { $("statustext").textContent = "console server not reachable"; }
     timer = setTimeout(poll, delay);
   }
 
-  // ---- service pills and start buttons ----------------------------------------
-  let starting = false;
+  // ---- one start/stop button per service -----------------------------------------
+  const SERVICES = {mynews: "Mynews", deployer: "Deployer MCP"};
+  let env = null, busy = false, lastStatus = "";
+
+  function renderServices() {
+    if (!env) return;
+    for (const [key, name] of Object.entries(SERVICES)) {
+      const b = $("svc-" + key), up = !!env[key];
+      const version = key === "mynews" && env.mynews ? " v" + env.mynews : "";
+      b.dataset.action = up ? "stop" : "start";
+      b.textContent = (up ? "Stop " : "Start ") + name + version;
+      b.className = "svc " + (up ? "up" : "down");
+      const needsDeployer = key === "mynews" && !up && !env.deployer;
+      b.disabled = busy || lastStatus === "running" || needsDeployer;
+      b.title = needsDeployer ? "Start the deployer first" : "";
+    }
+  }
   async function refreshEnv() {
-    try {
-      const e = await (await fetch("/api/env")).json();
-      $("p-deployer").className = "pill " + (e.deployer ? "up" : "down");
-      $("p-deployer").textContent = "deployer " + (e.deployer ? "up" : "down");
-      $("p-mynews").className = "pill " + (e.mynews ? "up" : "down");
-      $("p-mynews").textContent = e.mynews ? "mynews v" + e.mynews : "mynews down";
-      // a start button is only useful while its service is down
-      $("start-mynews").disabled = starting || !!e.mynews;
-      $("start-deployer").disabled = starting || e.deployer;
-    } catch (e) {}
+    try { env = await (await fetch("/api/env")).json(); renderServices(); } catch (e) {}
   }
   async function pollEnv() { await refreshEnv(); setTimeout(pollEnv, 5000); }
 
-  async function startService(target, button) {
-    starting = true;
-    document.querySelectorAll(".svc").forEach((b) => (b.disabled = true));
-    const label = button.textContent;
-    button.textContent = "Starting…";
+  async function toggleService(key, button) {
+    const action = button.dataset.action;
+    busy = true; renderServices();
+    button.textContent = (action === "start" ? "Starting " : "Stopping ") + SERVICES[key] + "…";
     $("svcmsg").textContent = ""; $("svcmsg").className = "";
     try {
-      const r = await fetch("/api/start/" + target, {method: "POST", headers: {"X-Console": "1"}});
+      const r = await fetch(`/api/${action}/${key}`, {method: "POST", headers: {"X-Console": "1"}});
       const d = await r.json();
       $("svcmsg").textContent = d.message || d.detail || "unexpected response";
       $("svcmsg").className = d.ok ? "ok" : "err";
     } catch (e) {
       $("svcmsg").textContent = "request failed: " + e.message; $("svcmsg").className = "err";
     }
-    button.textContent = label;
-    starting = false;
+    busy = false;
     await refreshEnv();
   }
-  $("start-mynews").onclick = (ev) => startService("mynews", ev.currentTarget);
-  $("start-deployer").onclick = (ev) => startService("deployer", ev.currentTarget);
+  for (const key of Object.keys(SERVICES)) $("svc-" + key).onclick = (ev) => toggleService(key, ev.currentTarget);
+
+  // ---- run history ---------------------------------------------------------------
+  // Ticket titles and messages are outside text: only ever set them with textContent.
+  function cell(row, text, cls) {
+    const td = row.insertCell(); td.textContent = text; if (cls) td.className = cls; return td;
+  }
+  async function refreshHistory() {
+    try {
+      const runs = await (await fetch("/api/history")).json();
+      const box = $("history");
+      if (!runs.length) { box.innerHTML = '<div class="empty">No runs recorded yet.</div>'; return; }
+      const table = document.createElement("table");
+      const head = table.createTHead().insertRow();
+      for (const h of ["Finished", "Ticket", "Result", "Details", "Cost"]) {
+        const th = document.createElement("th"); th.textContent = h; head.appendChild(th);
+      }
+      const body = table.createTBody();
+      for (const r of runs) {
+        const row = body.insertRow();
+        cell(row, (r.finished || "").replace("T", " "), "when");
+        const ticket = cell(row, "");
+        const n = /^GH-(\d+)$/.exec(r.ticket || "");
+        if (n) {
+          const a = document.createElement("a");
+          a.href = "https://github.com/israserg/mynews/issues/" + n[1]; a.target = "_blank"; a.rel = "noopener";
+          a.textContent = r.ticket; ticket.append(a, " " + (r.title || ""));
+        } else ticket.textContent = r.ticket || "-";
+        const word = {done: "done", failed: "failed", stopped: "nothing to do"}[r.status] || r.status;
+        cell(row, word + (r.dry_run ? " (dry run)" : ""), "res " + r.status);
+        const detail = r.status === "done" ? [r.version && "v" + r.version, r.commit].filter(Boolean).join(", ")
+          : (r.failed_stage ? r.failed_stage + ": " : "") + (r.message || "");
+        cell(row, detail);
+        cell(row, "$" + Number(r.cost_usd || 0).toFixed(3));
+      }
+      box.replaceChildren(table);
+    } catch (e) {}
+  }
 
   // ---- run ----------------------------------------------------------------------
   btn.onclick = async () => {
@@ -239,7 +290,7 @@
   };
 
   renderPipeline(Object.fromEntries(BOXES.map((b) => [b.k, {status: "pending", t0: null, t1: null}])));
-  poll(); pollEnv();
+  poll(); pollEnv(); refreshHistory();
 </script>
 </body>
 </html>

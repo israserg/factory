@@ -41,6 +41,23 @@ def save_ctx(run_dir: Path, ctx: dict) -> None:
     (run_dir / "run.json").write_text(json.dumps(ctx, indent=2, default=str), encoding="utf-8")
 
 
+def record_history(cfg: Config, ctx: dict, total_cost: float, log) -> None:
+    """Append one line about this run to the local history. Never fails the run."""
+    failed = next((n for n, s in ctx["stages"].items() if s["status"] == "failed"), None)
+    status = ctx.get("status", "partial")
+    entry = {"finished": datetime.now().isoformat(timespec="seconds"), "run_id": ctx["run_id"], "status": status,
+             "dry_run": ctx["dry_run"], "ticket": ctx.get("issue_key"), "title": ctx.get("title"),
+             "failed_stage": failed or ("preflight" if status == "failed" else None),
+             "message": str(ctx.get("error") or ctx.get("stop_reason") or "")[:300],
+             "version": ctx.get("version"), "commit": ctx.get("commit"), "cost_usd": round(total_cost, 3)}
+    try:
+        cfg.history_file.parent.mkdir(parents=True, exist_ok=True)
+        with open(cfg.history_file, "a", encoding="utf-8") as f:
+            f.write(json.dumps(entry) + "\n")
+    except OSError as e:
+        log(f"warning: could not write the run history: {e}")
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--run-id", help="existing run to continue (default: start a new run)")
@@ -78,6 +95,7 @@ def main() -> int:
         ctx["status"], ctx["error"] = "failed", str(e)
         log(f"FAILED preflight: {e}")
         save_ctx(run_dir, ctx)
+        record_history(cfg, ctx, 0.0, log)
         log("result: failed   agent cost: $0.000")
         return 1
     total_cost = 0.0
@@ -115,6 +133,7 @@ def main() -> int:
         if last == 7 and rc == 0:
             ctx["status"] = "done"
     save_ctx(run_dir, ctx)
+    record_history(cfg, ctx, total_cost, log)
     log(f"result: {ctx.get('status', 'partial')}   agent cost: ${total_cost:.3f}   state: {run_dir}")
     return rc
 

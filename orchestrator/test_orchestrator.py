@@ -18,7 +18,7 @@ SCHEMA = {"type": "object", "properties": {"outcome": {"type": "string"}}, "requ
 @pytest.fixture
 def cfg(tmp_path, monkeypatch):
     monkeypatch.setenv("FAKE_CLAUDE_LOG", str(tmp_path / "call.json"))
-    c = Config(state_dir=tmp_path / "state", deployer_token="s3cret")
+    c = Config(state_dir=tmp_path / "state", deployer_token="s3cret", history_file=tmp_path / "history.jsonl")
     c.claude_cmd = [sys.executable, str(HERE / "fake_claude.py")]
     return c
 
@@ -397,3 +397,21 @@ def test_placeholders_inside_inserted_values_are_left_alone(cfg):
 def test_missing_template_value_is_still_an_error(cfg):
     with pytest.raises(RuntimeError, match="unfilled placeholders"):
         stages.render(cfg, "implement", branch="b")
+
+
+def test_every_run_is_added_to_the_history(cfg, monkeypatch):
+    def intake(ctx, cfg, run_dir, log):
+        ctx["issue_key"], ctx["title"] = "GH-9", "Make it nicer"
+        raise StageFailure("not clear enough")
+
+    monkeypatch.setattr(run_pipeline, "cleanup_after_failure", lambda *a: None)
+    _run(monkeypatch, cfg, [(1, "intake", intake)], [])
+
+    def bad_preflight(*a):
+        raise StageFailure("deployer unreachable")
+
+    _run(monkeypatch, cfg, [], ["--dry-run", "--run-id", "second"], preflight=bad_preflight)
+    first, second = [json.loads(l) for l in cfg.history_file.read_text().splitlines()]
+    assert (first["ticket"], first["status"], first["failed_stage"]) == ("GH-9", "failed", "intake")
+    assert first["message"] == "not clear enough" and first["dry_run"] is False
+    assert (second["failed_stage"], second["dry_run"], second["ticket"]) == ("preflight", True, None)

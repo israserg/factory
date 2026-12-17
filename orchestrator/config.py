@@ -52,6 +52,7 @@ class Config:
     deployer_token: str = ""
     state_dir: Path = FACTORY / "orchestrator" / "state"
     prompts_dir: Path = FACTORY / "orchestrator" / "prompts"
+    history_file: Path = ROOT / "runtime" / "history.jsonl"   # one line per run, shown by the console
     claude_cmd: list[str] = field(default_factory=list)
     assignee: str = "israserg-bot"             # GitHub account that owns the tickets the pipeline works on
     todo_status: str = "Backlog"               # the pipeline takes the oldest ticket in this status
@@ -71,5 +72,7 @@ class Config:
         cfg = cls(deployer_token=os.environ.get("DEPLOYER_TOKEN", ""))
         cfg.assignee = os.environ.get("GITHUB_ASSIGNEE", cfg.assignee)
         cfg.broken_status = os.environ.get("GITHUB_BROKEN_STATUS", cfg.broken_status)
+        if os.environ.get("RUNTIME_DIR"):
+            cfg.history_file = Path(os.environ["RUNTIME_DIR"]) / "history.jsonl"
         cfg.claude_cmd = _find_claude()
         return cfg

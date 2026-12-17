@@ -156,3 +156,30 @@ def test_guards_block_foreign_pages_and_dns_rebinding(tmp_path):
     assert c.get("/api/state", headers={"host": "evil.example"}).status_code == 403
     assert runner.status == "idle"                                                        # nothing started
     assert c.get("/", headers=HOST).status_code == 200
+
+
+def test_history_is_newest_first_and_skips_broken_lines(tmp_path, monkeypatch):
+    monkeypatch.setattr(console, "RUNTIME", tmp_path)
+    _, c = make(tmp_path)
+    assert c.get("/api/history", headers=HOST).json() == []
+    (tmp_path / "history.jsonl").write_text('{"run_id": "a"}\n{"run_id": "b"}\n{"run_')
+    assert [r["run_id"] for r in c.get("/api/history", headers=HOST).json()] == ["b", "a"]
+
+
+def test_stop_and_start_route_to_the_right_action(tmp_path, monkeypatch):
+    called = []
+    for name in ("start_mynews", "start_deployer", "stop_mynews", "stop_deployer"):
+        monkeypatch.setattr(console, name, lambda n=name: called.append(n) or {"ok": True, "message": n})
+    _, c = make(tmp_path)
+    for path in ("start/mynews", "start/deployer", "stop/mynews", "stop/deployer"):
+        assert c.post("/api/" + path, headers=POST).status_code == 200
+    assert called == ["start_mynews", "start_deployer", "stop_mynews", "stop_deployer"]
+    assert c.post("/api/stop/github", headers=POST).status_code == 404
+    assert c.post("/api/stop/mynews", headers=HOST).status_code == 403
+
+
+def test_services_cannot_be_stopped_during_a_run(tmp_path, monkeypatch):
+    monkeypatch.setattr(console, "stop_mynews", lambda: pytest.fail("must not be called"))
+    runner, c = make(tmp_path)
+    runner.status = "running"
+    assert c.post("/api/stop/mynews", headers=POST).status_code == 409

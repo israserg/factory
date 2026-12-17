@@ -25,7 +25,9 @@ from fastapi.responses import FileResponse
 HERE = Path(__file__).resolve().parent
 FACTORY = HERE.parent
 sys.path.insert(0, str(FACTORY / "orchestrator"))
+sys.path.insert(0, str(FACTORY / "mcp-deployer"))
 from config import load_dotenv  # noqa: E402
+from deployer import Config as DeployerConfig, Deployer  # noqa: E402
 
 load_dotenv(FACTORY / ".env")
 
@@ -266,6 +268,44 @@ def start_mynews() -> dict:
     return {"ok": False, "message": f"mynews did not start: {res.get('error', res)}"}
 
 
+def stop_deployer() -> dict:
+    if not check_env()["deployer"]:
+        return {"ok": True, "message": "Deployer MCP is not running."}
+    p = subprocess.run([str(FACTORY / "scripts" / "stop-deployer.sh")], capture_output=True, text=True, timeout=30)
+    for _ in range(20):
+        if not check_env()["deployer"]:
+            return {"ok": True, "message": "Deployer MCP stopped."}
+        time.sleep(0.25)
+    return {"ok": False, "message": f"Deployer is still answering: {(p.stdout + p.stderr).strip()[-300:]}"}
+
+
+def stop_mynews() -> dict:
+    """Stop the deployed app through the deployer's own code, so it also works while the deployer is down."""
+    if not check_env()["mynews"]:
+        return {"ok": True, "message": "mynews is not running."}
+    Deployer(DeployerConfig.from_env()).stop()
+    if check_env()["mynews"]:
+        return {"ok": False, "message": "mynews still answers: it was not started by the deployer."}
+    return {"ok": True, "message": "mynews stopped."}
+
+
+def read_history(limit: int = 50) -> list[dict]:
+    """Newest first. Lines that cannot be parsed (half-written) are skipped."""
+    try:
+        lines = (RUNTIME / "history.jsonl").read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return []
+    runs = []
+    for line in reversed(lines):
+        try:
+            runs.append(json.loads(line))
+        except ValueError:
+            continue
+        if len(runs) == limit:
+            break
+    return runs
+
+
 def create_app(runner: Runner) -> FastAPI:
     app = FastAPI(title="mynews run console")
     allowed_hosts = {f"127.0.0.1:{PORT}", f"localhost:{PORT}"}
@@ -298,17 +338,22 @@ def create_app(runner: Runner) -> FastAPI:
             raise HTTPException(409, "a run is already in progress")
         return {"started": True, "dry_run": dry}
 
-    @app.post("/api/start/{target}", dependencies=[Depends(guard)])
-    def start_service(target: str):
-        actions = {"mynews": start_mynews, "deployer": start_deployer}
-        if target not in actions:
-            raise HTTPException(404, "unknown target")
+    @app.get("/api/history", dependencies=[Depends(guard)])
+    def history():
+        return read_history()
+
+    @app.post("/api/{action}/{target}", dependencies=[Depends(guard)])
+    def service(action: str, target: str):
+        actions = {("start", "mynews"): start_mynews, ("start", "deployer"): start_deployer,
+                   ("stop", "mynews"): stop_mynews, ("stop", "deployer"): stop_deployer}
+        if (action, target) not in actions:
+            raise HTTPException(404, "unknown action or target")
         if runner.status == "running":
             raise HTTPException(409, "a pipeline run is in progress; wait until it finishes")
         if not _start_lock.acquire(blocking=False):
-            raise HTTPException(409, "another start is already in progress")
+            raise HTTPException(409, "another start or stop is already in progress")
         try:
-            return actions[target]()
+            return actions[(action, target)]()
         finally:
             _start_lock.release()
 
