@@ -109,3 +109,19 @@ def test_comment_is_scrubbed():
 def test_scrub_keeps_urls_and_relative_paths():
     text = "tests/test_api.py failed, see https://tldr.tech/api/rss/ai"
     assert scrub(text) == text
+
+
+@pytest.mark.parametrize("existing,posts", [([], 1), ([{"html_url": "https://x/pull/4"}], 0)])
+def test_open_pull_request_creates_or_reuses(existing, posts):
+    sent = []
+
+    def handle(request):
+        if request.method == "GET":
+            assert request.url.params["head"] == "israserg:task/GH-1"
+            return httpx.Response(200, json=existing)
+        sent.append(json.loads(request.content))
+        return httpx.Response(201, json={"html_url": "https://x/pull/4"})
+
+    gh = GitHub("t", transport=httpx.MockTransport(handle))
+    assert gh.open_pull_request("task/GH-1", "GH-1: t", "Closes #1") == "https://x/pull/4"
+    assert len(sent) == posts

@@ -5,12 +5,12 @@ Runs the "task to production" pipeline. The order of stages is plain code; the w
 | # | Stage | Who | What |
 |---|---|---|---|
 | 1 | intake | agent + GitHub MCP | take the oldest Backlog ticket, check it is clear enough to implement, move it to In Progress, assign the bot, write `instructions.md` |
-| 2 | implement | agent (edit tools) | fresh clone of mynews, branch `task/KEY`, implement, add tests, bump VERSION, build the package |
+| 2 | implement | code, then agent (edit tools) | fresh clone of mynews, deploy that untouched `main` as the baseline, branch `task/KEY`, implement, add tests, bump VERSION, build the package |
 | 3 | test_before | code | run tests against the running OLD app; they must fail (only the new tests) |
 | 4 | deploy | agent + deployer MCP | `apply_patch`, then we verify `/version` ourselves |
 | 5 | test_after | code | same tests must pass; otherwise roll back the app |
-| 6 | commit | code | commit on the task branch, fast-forward `main`, push both |
-| 7 | close | agent + GitHub MCP | comment with commit and test results, move to Done |
+| 6 | commit | code | commit on the task branch, push it and open a pull request (`Closes #n`); `main` is not touched |
+| 7 | close | agent + GitHub MCP | comment with the pull request and test results, move to In Review |
 
 **Tickets** are GitHub issues of `mynews` on a user project board, with keys like `GH-4`. Only open issues written by a trusted author are picked up (see [github-mcp](../github-mcp/README.md)). No title format is required.
 
@@ -19,6 +19,10 @@ Runs the "task to production" pipeline. The order of stages is plain code; the w
 **Failure handling.** Any failure after a ticket is picked, including an unexpected pipeline error, is recorded on it: a comment with the stage and the reason, the bot as assignee, status **Broken Issue** (the issue stays open). If the new version was already live (stage 5 failure) the app is rolled back first. If the move to Broken Issue is impossible, a ticket still in Backlog is parked in In Progress so the next run cannot loop on it. A `--dry-run` never writes to GitHub.
 
 **Ownership.** The picked ticket is assigned to `GITHUB_ASSIGNEE` (default `israserg-bot`, must be a collaborator of the repository), replacing any other assignee.
+
+**Review.** A person merges the pull request, which closes the issue; the project workflow *Item closed* then moves the card to Done. While a ticket is In Review the pipeline takes no new one. The new version already runs locally before the merge; the next run first redeploys `main`, so a rejected or amended pull request leaves nothing behind. To reject a change: close the pull request and move the card out of In Review.
+
+**Protected files.** The implement stage fails if the agent changed `.github/`, `scripts/` or `ci/offline_app.py`. Its tests must also pass on the sample data CI uses (`MYNEWS_OFFLINE=1`).
 
 **Preflight** (before anything is touched): deployer and mynews are up, the Claude login works (one tiny model call), and for real runs the board has the needed statuses and the bot is assignable.
 

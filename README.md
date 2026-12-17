@@ -1,6 +1,6 @@
 # factory
 
-Orchestration for the "task to production" training project: GitHub issue -> Claude agent -> patch -> deploy via MCP -> test -> commit -> issue Done.
+Orchestration for the "task to production" training project: GitHub issue -> Claude agent -> patch -> deploy via MCP -> test -> pull request -> review and merge -> issue Done.
 
 - `github-mcp/`: stdio MCP server for GitHub issues and the project board
 - `mcp-deployer/`: long-running HTTP MCP server that patches and restarts `mynews`

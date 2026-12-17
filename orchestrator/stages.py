@@ -102,6 +102,16 @@ def instructions_text(ctx: dict, run_dir: Path) -> str:
     return (run_dir / "instructions.md").read_text(encoding="utf-8")
 
 
+def sync_dev_checkout(cfg: Config, log) -> None:
+    """Fast-forward the dev checkout (intake reads its code); pull requests are merged on GitHub."""
+    dev = cfg.mynews_repo
+    if sh(["git", "rev-parse", "--abbrev-ref", "HEAD"], dev, check=False).stdout.strip() != "main" \
+            or sh(["git", "status", "--porcelain"], dev, check=False).stdout.strip():
+        log(f"warning: {dev} is not a clean checkout of main; not updated")
+    elif sh(["git", "pull", "-q", "--ff-only"], dev, check=False).returncode != 0:
+        log(f"warning: could not update {dev} from origin")
+
+
 # ---------------------------------------------------------------- 1. intake
 # All three must be true, or the ticket is not implemented (checked here, not left to the agent's `outcome`).
 INTAKE_CHECKS = {
@@ -128,7 +138,12 @@ INTAKE_SCHEMA = {
 def intake(ctx, cfg, run_dir, log):
     dry = ctx["dry_run"]
     try:  # read-only: which ticket will the agent take? (the oldest in the to-do status)
-        todo = github_client().list_issues(cfg.todo_status)
+        gh = github_client()
+        waiting = gh.list_issues(cfg.review_status)
+        if waiting:   # the next change must start from a main that contains the previous one
+            ctx["stop_reason"] = f"{waiting[0]['key']} is waiting for review; merge or close its pull request first"
+            return "stop"
+        todo = gh.list_issues(cfg.todo_status)
     except GitHubError as e:
         raise StageFailure(f"cannot read the GitHub board: {e}")
     if not todo:
@@ -137,6 +152,7 @@ def intake(ctx, cfg, run_dir, log):
     candidate = todo[0]["key"]
     ctx["issue_key"] = candidate   # known from here on, so any later failure can be recorded on the ticket
     ctx["title"] = todo[0]["summary"]
+    sync_dev_checkout(cfg, log)
 
     if dry:
         mode = ("DRY RUN: you must NOT change anything on GitHub (no transition_issue, no add_comment; those tools are "
@@ -213,6 +229,24 @@ def _clone_url(cfg: Config) -> str:
     return p.stdout.strip() or str(cfg.mynews_repo)
 
 
+# The implementing agent may not change what checks its own work.
+PROTECTED = (".github/", "scripts/", "ci/offline_app.py")
+
+
+def deploy_baseline(cfg: Config, work: Path, log) -> None:
+    """Deploy the untouched clone of main, so the "old app" that stage 3 tests (and that a rollback returns to) is
+    main, not whatever the last run left running (a rejected or later amended pull request)."""
+    sh([cfg.python, "scripts/package.py"], work)
+    version = (work / "VERSION").read_text().strip()
+    cfg.package_dir.mkdir(parents=True, exist_ok=True)
+    package = cfg.package_dir / f"mynews-{version}.zip"
+    shutil.copy2(work / "dist" / package.name, package)
+    res = deployer_call(cfg, "apply_patch", {"package_path": package.as_posix()})
+    if not res.get("ok"):
+        raise StageFailure(f"could not deploy main (v{version}) as the baseline: {res.get('error', res)}")
+    log(f"baseline: deployed main (v{version}) before making the change")
+
+
 def implement(ctx, cfg, run_dir, log):
     work = run_dir / "work" / "mynews"
     if work.exists():
@@ -222,9 +256,12 @@ def implement(ctx, cfg, run_dir, log):
     for key in ("user.name", "user.email"):
         sh(["git", "config", key, git(cfg.mynews_repo, "config", key)], work)
     branch = f"task/{ctx['issue_key']}"
+    if git(work, "ls-remote", "--heads", "origin", branch):   # left over from an earlier attempt
+        branch += f"-{ctx['run_id']}"
     git(work, "checkout", "-q", "-b", branch)
     ctx.update(work_dir=str(work), branch=branch,
                base_version=(work / "VERSION").read_text().strip(), base_head=git(work, "rev-parse", "HEAD"))
+    deploy_baseline(cfg, work, log)
 
     py = Path(cfg.python).as_posix()
     prompt = render(cfg, "implement", branch=branch, python=py, instructions=instructions_text(ctx, run_dir))
@@ -244,6 +281,16 @@ def implement(ctx, cfg, run_dir, log):
         raise StageFailure(f"VERSION must be bumped (base {ctx['base_version']}, file {version}, reported {out['version']})")
     if git(work, "rev-parse", "HEAD") != ctx["base_head"]:
         raise StageFailure("agent committed or moved HEAD; only the orchestrator may commit")
+    touched = git(work, "diff", "--name-only", "--no-renames", "HEAD").splitlines() \
+        + git(work, "ls-files", "--others", "--exclude-standard").splitlines()
+    forbidden = [f for f in touched if f.startswith(PROTECTED)]
+    if forbidden:
+        raise StageFailure(f"the agent changed protected files (CI and helper scripts): {forbidden}")
+    offline = sh([cfg.python, "scripts/test_local.py", "-q", "-p", "no:cacheprovider"], work, check=False,
+                 env={"MYNEWS_OFFLINE": "1"})
+    (run_dir / "test_offline.txt").write_text((offline.stdout or "") + (offline.stderr or ""), encoding="utf-8")
+    if offline.returncode != 0:
+        raise StageFailure("tests fail on the sample data CI uses (ci/sample); see test_offline.txt")
     tests = [t.replace("\\", "/") for t in out["test_files"]]
     if not tests or not all(t.startswith("tests/") and (work / t).is_file() for t in tests):
         raise StageFailure(f"reported test files missing or outside tests/: {tests}")
@@ -330,19 +377,34 @@ def commit(ctx, cfg, run_dir, log):
            f"Version: {ctx['version']}\nTicket: {ctx['issue_key']}\nPipeline run: {ctx['run_id']}\n\n{COAUTHOR}\n")
     git(work, "commit", "-q", "-m", msg)
     ctx["commit"] = git(work, "rev-parse", "--short", "HEAD")
-    git(work, "checkout", "-q", "main")
-    git(work, "merge", "-q", "--ff-only", ctx["branch"])
-    log(f"committed {ctx['commit']} on {ctx['branch']} and fast-forwarded main")
+    log(f"committed {ctx['commit']} on {ctx['branch']}")
     if ctx["dry_run"] or ctx["no_push"]:
-        log("push skipped (dry-run / --no-push)")
+        log("push and pull request skipped (dry-run / --no-push)")
         return
-    git(work, "push", "-q", "origin", "main", ctx["branch"])
+    git(work, "push", "-q", "origin", ctx["branch"])
     ctx["pushed"] = True
-    log("pushed main and the task branch to origin")
-    dev = cfg.mynews_repo
-    if not git(dev, "status", "--porcelain") and git(dev, "rev-parse", "--abbrev-ref", "HEAD") == "main":
-        if sh(["git", "pull", "-q", "--ff-only"], dev, check=False).returncode == 0:
-            log(f"dev checkout {dev} fast-forwarded")
+    log(f"pushed {ctx['branch']} to origin")
+    body = (f"{ctx['summary']}\n\n{assumptions_text(ctx)}Version: {ctx['version']}\n{test_results(ctx)}\n"
+            f"Pipeline run: {ctx['run_id']}\n\nCloses #{ctx['issue_key'].split('-')[1]}")
+    try:
+        ctx["pr_url"] = github_client().open_pull_request(ctx["branch"], subject, body)
+    except GitHubError as e:
+        raise StageFailure(f"the branch is pushed but the pull request could not be opened: {e}")
+    log(f"pull request opened: {ctx['pr_url']}")
+
+
+def assumptions_text(ctx: dict) -> str:
+    assumed = ctx.get("assumptions") or []
+    if not assumed:
+        return ""
+    return ("Assumptions made (the ticket was ambiguous, no questions were asked):\n"
+            + "\n".join(f"- {a}" for a in assumed) + "\n\n")
+
+
+def test_results(ctx: dict) -> str:
+    tb, ta = ctx["tests_before"], ctx["tests_after"]
+    return (f"Tests before deploy: {tb['failed']} failed as expected. After deploy: {ta['passed']} passed, "
+            f"{ta['failed']} failed.")
 
 
 # ---------------------------------------------------------------- 7. close
@@ -357,23 +419,21 @@ def close(ctx, cfg, run_dir, log):
     if ctx["dry_run"]:
         log("dry run: GitHub ticket not touched")
         return
-    tb, ta = ctx["tests_before"], ctx["tests_after"]
-    assumed = ctx.get("assumptions") or []
-    assumptions = ("Assumptions made (the ticket was ambiguous, no questions were asked):\n"
-                   + "\n".join(f"- {a}" for a in assumed) + "\n\n") if assumed else ""
-    comment = (f"Implemented and deployed by the automated pipeline.\n\n{ctx['summary']}\n\n{assumptions}"
-               f"Version: {ctx['version']}\nCommit: {ctx['commit']} (branch {ctx['branch']}, merged to main)\n"
-               f"Tests before deploy: {tb['failed']} failed as expected. After deploy: {ta['passed']} passed, "
-               f"{ta['failed']} failed.\nRun: {ctx['run_id']}")
+    if not ctx.get("pr_url"):
+        log("no pull request (--no-push): GitHub ticket not touched")
+        return
+    comment = (f"Implemented by the automated pipeline and waiting for review: {ctx['pr_url']}\n\n{ctx['summary']}\n\n"
+               f"{assumptions_text(ctx)}Version: {ctx['version']} (already running locally, not yet merged)\n"
+               f"{test_results(ctx)}\nRun: {ctx['run_id']}")
     prompt = render(cfg, "close", issue_key=ctx["issue_key"], comment=comment)
     res = run_claude(cfg, "close", prompt, cwd=run_dir, schema=CLOSE_SCHEMA,
                      allowed_tools=["mcp__github__add_comment", "mcp__github__transition_issue", "mcp__github__get_issue"],
                      run_dir=run_dir, mcp_servers=["github"])
     ctx["_cost"] = res["cost_usd"]
     status = github_client().get_issue(ctx["issue_key"])["status"]
-    if status != "Done":
-        raise StageFailure(f"{ctx['issue_key']} should be 'Done' but is '{status}'")
-    log(f"{ctx['issue_key']} is Done")
+    if status != cfg.review_status:
+        raise StageFailure(f"{ctx['issue_key']} should be '{cfg.review_status}' but is '{status}'")
+    log(f"{ctx['issue_key']} is In Review")
 
 
 def preflight(cfg: Config, first: int, last: int, dry_run: bool = False) -> None:
@@ -391,7 +451,7 @@ def preflight(cfg: Config, first: int, last: int, dry_run: bool = False) -> None
         try:
             gh = github_client()
             have = gh.project_statuses()
-            missing = [n for n in (cfg.todo_status, "In Progress", "Done", cfg.broken_status) if n not in have]
+            missing = [n for n in (cfg.todo_status, "In Progress", cfg.review_status, cfg.broken_status) if n not in have]
             if missing:
                 raise StageFailure(f"the GitHub project has no status {missing} (it has {sorted(have)})")
             if not gh.can_assign(cfg.assignee):
@@ -430,6 +490,8 @@ def cleanup_after_failure(ctx: dict, cfg: Config, stage_no: int, reason: str, lo
         log(f"cannot update GitHub: {e}")
         return
     note = " The app was rolled back to the previous version." if ctx.get("rolled_back") else ""
+    if ctx.get("pr_url"):
+        note += f" The pull request is still open: {ctx['pr_url']}"
     try:
         gh.add_comment(key, f"Automated pipeline: this task could not be completed (stage {stage_no}, {stage_name}).\n\n"
                       f"{reason[:1500]}\n\n{note.strip()}\nThe ticket was moved to '{cfg.broken_status}'. "

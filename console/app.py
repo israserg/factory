@@ -41,8 +41,8 @@ STEP_TEXT = {
     "test_before": "Running tests against the current app (they should fail)",
     "deploy": "Deploying the new version",
     "test_after": "Running the tests again against the new version",
-    "commit": "Committing the change and pushing to git",
-    "close": "Updating GitHub: adding a comment and moving the ticket to Done",
+    "commit": "Pushing a branch and opening a pull request",
+    "close": "Updating GitHub: adding a comment and moving the ticket to In Review",
 }
 STEP_ORDER = list(STEP_TEXT)
 LINE_RE = re.compile(r"^\[(\d\d:\d\d:\d\d)\] (.*)$")
@@ -77,12 +77,14 @@ def translate(raw: str) -> dict:
     elif (t := re.match(r"tests after: exit (\d+), (\d+) failed, (\d+) passed", msg)):
         level = "ok" if t.group(1) == "0" else "error"
         text = f"Tests on the new version: {t.group(2)} failed, {t.group(3)} passed"
+    elif msg.startswith("baseline:"):
+        level, text = "ok", "Baseline: " + msg[len("baseline:"):].strip()
     elif msg.startswith("deployed:"):
         level, text = "ok", "Deployed: " + msg[len("deployed:"):].strip()
-    elif msg.startswith("committed") or msg.startswith("pushed"):
+    elif msg.startswith(("committed", "pushed", "pull request opened")):
         level = "ok"
-    elif msg.endswith("is Done"):
-        level, text = "ok", f"Ticket {msg.split()[0]} is Done on GitHub"
+    elif msg.endswith("is In Review"):
+        level, text = "ok", f"Ticket {msg.split()[0]} is In Review on GitHub: merge the pull request to finish"
     elif msg.startswith("warning:"):
         level = "warn"
     elif msg.startswith("result:"):

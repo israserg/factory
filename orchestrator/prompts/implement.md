@@ -17,6 +17,9 @@ Rules:
   within the task; otherwise return outcome `failed` and explain that in `summary`.
 - Verify your work locally with: `{{python}} scripts/test_local.py` (it starts the app from this folder on a free
   port, runs pytest, stops the app). All tests must pass before you finish.
+- CI runs the same tests against made-up sample data (ci/sample) instead of the live feed, and they must pass there
+  too: do not depend on particular live titles, dates or sponsors. If your change needs more in the sample data,
+  extend the files in ci/sample. Never edit `.github/`, `scripts/` or `ci/offline_app.py`.
 - Build the deployment package with: `{{python}} scripts/package.py` (creates dist/mynews-<version>.zip).
 - Do NOT run git commit/push/checkout/reset, do not touch anything outside this directory, and do not start the
   app any other way. Only run the two commands above and read-only git commands (git status, git diff).

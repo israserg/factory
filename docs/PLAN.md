@@ -176,6 +176,12 @@ claude -p "<prompt>" --output-format json --mcp-config mcp\jira.json --strict-mc
 - Learnings: a successful API call can be a no-op (GitHub ignores an unassignable user; POSTing an assignee adds rather than replaces); check prompt placeholders on the template, not after inserting ticket text; catch unexpected errors too, or the ticket is left In Progress.
 - Later: an "In Review" stage with a pull request and the Claude review app.
 
+**M9: CI and pull requests (2026-12-17)**
+- `mynews` CI (GitHub Actions) runs the tests on pull requests and `main` against made-up sample data.
+- Stage 6 pushes the task branch and opens a pull request; stage 7 moves the ticket to In Review. A person merges; no new ticket is taken meanwhile. The local app runs the change before the merge.
+- The implementing agent may not edit CI or helper scripts.
+- Later: the Claude review app on pull requests.
+
 ## 5. Key risks / things to decide as we go
 
 - **Jira workflow names**: confirmed as "To Do", "In Progress", "Done". Test issue: KAN-4 ("First Task"), also KAN-1 and KAN-3 are in To Do.

@@ -19,7 +19,7 @@ Assigning is only in the client (`assign` replaces the assignees), so agents can
 1. A bot account that is a collaborator (write) on the repository and on the project.
 2. A **classic** token of that account with scopes `project` and `public_repo`: a user-owned project cannot be reached with a fine-grained token.
 3. Put it in `factory/.env` as `GITHUB_TOKEN`.
-4. The board needs the statuses `Backlog`, `In Progress`, `Done`, `Broken Issue`.
+4. The board needs the statuses `Backlog`, `In Progress`, `In Review`, `Done`, `Broken Issue`. The pipeline never sets Done: merging the pull request does.
 
 Optional settings (defaults): `GITHUB_OWNER` (israserg), `GITHUB_REPO` (mynews), `GITHUB_PROJECT` (1, the number in the project URL), `GITHUB_TRUSTED_AUTHORS` (israserg,israserg-bot).
 

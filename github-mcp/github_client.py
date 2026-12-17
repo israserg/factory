@@ -190,6 +190,16 @@ class GitHub:
         if login.lower() not in {a["login"].lower() for a in d.get("assignees", [])}:
             raise GitHubError(f"{login} could not be assigned to GH-{number} (not a collaborator?)")
 
+    def open_pull_request(self, head: str, title: str, body: str, base: str = "main") -> str:
+        """Open a pull request for an already pushed branch and return its URL. Reuses an open one for the branch.
+        Deliberately not an MCP tool: only the orchestrator's code opens pull requests."""
+        path = f"/repos/{self.owner}/{self.repo}/pulls"
+        existing = self._req("GET", path, params={"head": f"{self.owner}:{head}", "base": base, "state": "open"})
+        if existing:
+            return existing[0]["html_url"]
+        d = self._req("POST", path, json={"head": head, "base": base, "title": scrub(title), "body": scrub(body)})
+        return d["html_url"]
+
     def add_comment(self, key: str, text: str) -> dict:
         number, _, _ = self._issue(key)
         if not text.strip():

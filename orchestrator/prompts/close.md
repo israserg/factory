@@ -4,7 +4,7 @@ You are the CLOSE stage of an automated pipeline. You only have the `github` MCP
 
 {{comment}}
 
-2. Call `transition_issue` for {{issue_key}} to "Done".
-3. Call `get_issue` and confirm the status is "Done".
+2. Call `transition_issue` for {{issue_key}} to "In Review".
+3. Call `get_issue` and confirm the status is "In Review". Do not move it to "Done": a human does that by merging.
 
-Return the structured result: `ok` (true only if the final status is Done), `final_status`, `message`.
+Return the structured result: `ok` (true only if the final status is In Review), `final_status`, `message`.

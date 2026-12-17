@@ -1,5 +1,6 @@
 """Offline tests: the claude CLI is replaced by fake_claude.py, no network, no GitHub, no deployer."""
 import json
+import subprocess
 import sys
 from pathlib import Path
 
@@ -154,14 +155,21 @@ def test_unexpected_crash_is_handled_like_a_stage_failure(cfg, monkeypatch):
     assert cleaned == [(2, "unexpected pipeline error: RuntimeError: oops")]
 
 class FakeGitHub:
-    def __init__(self, todo=("GH-9",), statuses=("Backlog", "In Progress", "Done", "Broken Issue"),
+    def __init__(self, todo=("GH-9",), statuses=("Backlog", "In Progress", "In Review", "Broken Issue"),
                  status="In Progress", fail_transition_to=()):
         self.todo, self.statuses, self.status = list(todo), set(statuses), status
         self.fail_transition_to = set(fail_transition_to)
         self.calls = []
         self.assignable = True
+        self.in_review = []
+
+    def open_pull_request(self, head, title, body, base="main"):
+        self.calls.append(("pr", head, title, body))
+        return "https://github.com/israserg/mynews/pull/1"
 
     def list_issues(self, status="Backlog", limit=20):
+        if status == "In Review":
+            return [{"key": k, "summary": "s", "status": status, "created": ""} for k in self.in_review]
         return [{"key": k, "summary": "s", "status": status, "created": ""} for k in self.todo]
 
     def get_issue(self, key):
@@ -346,7 +354,7 @@ def test_preflight_checks_only_what_the_selected_stages_need(cfg, monkeypatch):
 
 
 def test_preflight_requires_broken_status_and_assignable_owner(cfg, monkeypatch):
-    fake = FakeGitHub(statuses=("Backlog", "In Progress", "Done"))           # no 'Broken Issue'
+    fake = FakeGitHub(statuses=("Backlog", "In Progress", "In Review"))      # no 'Broken Issue'
     monkeypatch.setattr(stages, "github_client", lambda: fake)
     with pytest.raises(StageFailure, match="has no status .*Broken Issue"):
         stages.preflight(cfg, 1, 2)
@@ -415,3 +423,58 @@ def test_every_run_is_added_to_the_history(cfg, monkeypatch):
     assert (first["ticket"], first["status"], first["failed_stage"]) == ("GH-9", "failed", "intake")
     assert first["message"] == "not clear enough" and first["dry_run"] is False
     assert (second["failed_stage"], second["dry_run"], second["ticket"]) == ("preflight", True, None)
+
+
+def test_no_new_ticket_while_one_waits_for_review(cfg, tmp_path, board):
+    board.in_review = ["GH-4"]
+    ctx = {"dry_run": False}
+    assert stages.intake(ctx, cfg, tmp_path, lambda m: None) == "stop"
+    assert "GH-4 is waiting for review" in ctx["stop_reason"] and board.calls == []
+
+
+def test_commit_pushes_a_branch_and_opens_a_pull_request_main_untouched(cfg, tmp_path, board):
+    def git(cwd, *args):
+        return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], cwd=cwd, check=True,
+                              capture_output=True, text=True).stdout.strip()
+
+    origin, work = tmp_path / "origin.git", tmp_path / "work"
+    git(tmp_path, "init", "-q", "--bare", "-b", "main", str(origin))
+    git(tmp_path, "clone", "-q", str(origin), str(work))
+    (work / "a.txt").write_text("1")
+    git(work, "add", "-A")
+    git(work, "commit", "-q", "-m", "base")
+    git(work, "push", "-q", "origin", "main")
+    main_before = git(origin, "rev-parse", "main")
+    git(work, "config", "user.name", "t")
+    git(work, "config", "user.email", "t@t")
+    git(work, "checkout", "-q", "-b", "task/GH-9")
+    (work / "a.txt").write_text("2")
+    ctx = {"work_dir": str(work), "branch": "task/GH-9", "issue_key": "GH-9", "title": "T", "summary": "S",
+           "version": "1.0.0", "run_id": "r", "dry_run": False, "no_push": False,
+           "tests_before": {"failed": 1}, "tests_after": {"passed": 2, "failed": 0}}
+    stages.commit(ctx, cfg, tmp_path, lambda m: None)
+    assert git(origin, "rev-parse", "main") == main_before
+    assert git(origin, "rev-parse", "task/GH-9") != main_before
+    (_, head, title, body), = board.calls
+    assert (head, title) == ("task/GH-9", "GH-9: T") and "Closes #9" in body
+    assert ctx["pr_url"].endswith("/pull/1")
+
+
+@pytest.mark.parametrize("ok", [True, False])
+def test_baseline_packages_and_deploys_main(cfg, tmp_path, monkeypatch, ok):
+    work = tmp_path / "work"
+    (work / "scripts").mkdir(parents=True)
+    (work / "VERSION").write_text("1.2.0\n")
+    (work / "scripts" / "package.py").write_text(
+        "from pathlib import Path\nPath('dist').mkdir()\nPath('dist/mynews-1.2.0.zip').write_text('main')\n")
+    cfg.package_dir, cfg.python = tmp_path / "packages", sys.executable
+    calls = []
+    monkeypatch.setattr(stages, "deployer_call",
+                        lambda cfg, tool, args=None: calls.append((tool, args)) or {"ok": ok, "error": "boom"})
+    if ok:
+        stages.deploy_baseline(cfg, work, lambda m: None)
+    else:
+        with pytest.raises(StageFailure, match="baseline: boom"):
+            stages.deploy_baseline(cfg, work, lambda m: None)
+    package = cfg.package_dir / "mynews-1.2.0.zip"
+    assert package.read_text() == "main" and calls == [("apply_patch", {"package_path": package.as_posix()})]

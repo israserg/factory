@@ -56,6 +56,7 @@ class Config:
     claude_cmd: list[str] = field(default_factory=list)
     assignee: str = "israserg-bot"             # GitHub account that owns the tickets the pipeline works on
     todo_status: str = "Backlog"               # the pipeline takes the oldest ticket in this status
+    review_status: str = "In Review"           # a pull request is open; a human merges it
     broken_status: str = "Broken Issue"        # where tickets go when they cannot be implemented
     feed_domain: str = "tldr.tech"             # the only web domain the intake agent may read (WebFetch)
     # per-stage safety limits: (max_turns, max_budget_usd, timeout_seconds)

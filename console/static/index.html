@@ -120,8 +120,8 @@
     {k: "3",      n: "Step 3", t: "Test before"},
     {k: "4",      n: "Step 4", t: "Deploy"},
     {k: "5",      n: "Step 5", t: "Test after"},
-    {k: "6",      n: "Step 6", t: "Commit"},
-    {k: "7",      n: "Step 7", t: "Close ticket"},
+    {k: "6",      n: "Step 6", t: "Pull request"},
+    {k: "7",      n: "Step 7", t: "To review"},
     {k: "finish", n: "",       t: "Finish"},
   ];
   const pipe = $("pipeline");
@@ -269,7 +269,12 @@
         cell(row, word + (r.dry_run ? " (dry run)" : ""), "res " + r.status);
         const detail = r.status === "done" ? [r.version && "v" + r.version, r.commit].filter(Boolean).join(", ")
           : (r.failed_stage ? r.failed_stage + ": " : "") + (r.message || "");
-        cell(row, detail);
+        const td = cell(row, detail);
+        if (/^https:\/\/github\.com\//.test(r.pr || "")) {
+          const a = document.createElement("a");
+          a.href = r.pr; a.target = "_blank"; a.rel = "noopener"; a.textContent = "pull request";
+          td.append(" · ", a);
+        }
         cell(row, "$" + Number(r.cost_usd || 0).toFixed(3));
       }
       box.replaceChildren(table);

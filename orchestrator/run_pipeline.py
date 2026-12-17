@@ -1,4 +1,4 @@
-"""Task-to-production pipeline: GitHub ticket -> Claude agent -> tests -> deploy via MCP -> tests -> commit -> ticket Done.
+"""Task-to-production pipeline: GitHub ticket -> Claude agent -> tests -> deploy via MCP -> tests -> pull request -> ticket In Review.
 
 Examples:
   python orchestrator/run_pipeline.py --dry-run                       # all stages, no ticket writes, no push
@@ -49,7 +49,7 @@ def record_history(cfg: Config, ctx: dict, total_cost: float, log) -> None:
              "dry_run": ctx["dry_run"], "ticket": ctx.get("issue_key"), "title": ctx.get("title"),
              "failed_stage": failed or ("preflight" if status == "failed" else None),
              "message": str(ctx.get("error") or ctx.get("stop_reason") or "")[:300],
-             "version": ctx.get("version"), "commit": ctx.get("commit"), "cost_usd": round(total_cost, 3)}
+             "version": ctx.get("version"), "commit": ctx.get("commit"), "pr": ctx.get("pr_url"), "cost_usd": round(total_cost, 3)}
     try:
         cfg.history_file.parent.mkdir(parents=True, exist_ok=True)
         with open(cfg.history_file, "a", encoding="utf-8") as f:
