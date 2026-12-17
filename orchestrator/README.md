@@ -14,7 +14,7 @@ Runs the "task to production" pipeline. The order of stages is plain code; the w
 
 **Tickets** are GitHub issues of `mynews` on a user project board, with keys like `GH-4`. Only open issues written by a trusted author are picked up (see [github-mcp](../github-mcp/README.md)). No title format is required.
 
-**Readiness check (stage 1).** The agent must answer yes to all three, and restate the task, or nothing is implemented: does the ticket say what to change, is the expected result clear, can an HTTP test tell the old app from the new one. The code enforces this, not only the prompt. A ready ticket gets a comment with the agent's understanding and assumptions; the run continues without waiting for a reply.
+**Readiness check (stage 1).** The agent must answer yes to all four, and restate the task, or nothing is implemented: does the ticket say what to change, is the expected result clear, can an HTTP test tell the old app from the new one, can it be done without changing protected files. The code enforces this, not only the prompt. A ready ticket gets a comment with the agent's understanding and assumptions; the run continues without waiting for a reply.
 
 **Failure handling.** Any failure after a ticket is picked, including an unexpected pipeline error, is recorded on it: a comment with the stage and the reason, the bot as assignee, status **Broken Issue** (the issue stays open). If the new version was already live (stage 5 failure) the app is rolled back first. If the move to Broken Issue is impossible, a ticket still in Backlog is parked in In Progress so the next run cannot loop on it. A `--dry-run` never writes to GitHub.
 

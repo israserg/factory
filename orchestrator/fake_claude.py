@@ -13,7 +13,7 @@ if mode == "garbage":
 elif mode == "error":
     print(json.dumps({"type": "result", "subtype": "error_max_turns", "is_error": True,
                       "terminal_reason": "max_turns", "result": "ran out of turns"}))
-elif mode in ("intake_ambiguous", "intake_vague"):
+elif mode in ("intake_ambiguous", "intake_vague", "intake_protected"):
     print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "num_turns": 2,
                       "total_cost_usd": 0.01, "permission_denials": [],
                       "structured_output": {
@@ -21,7 +21,7 @@ elif mode in ("intake_ambiguous", "intake_vague"):
                           "instructions_md": "## Task\n" + "Make the header bigger. " * 8 + "\n## Assumptions\n- 'nicer' = larger title",
                           "assumptions": ["'nicer' interpreted as a larger header title", "  "], "reason": "",
                           "understanding": "Make the header title larger.",
-                          "checks": {"names_a_change": True, "testable": True,
+                          "checks": {"names_a_change": True, "testable": True, "allowed_files": mode != "intake_protected",
                                      "expected_result_clear": mode != "intake_vague"}}}))
 elif mode in ("intake_unclear", "intake_other"):
     print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "num_turns": 2,
