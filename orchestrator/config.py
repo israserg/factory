@@ -7,6 +7,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 FACTORY = Path(__file__).resolve().parent.parent
+ROOT = FACTORY.parent   # holds factory/, mynews/ and runtime/ side by side
+MYNEWS = Path(os.environ.get("MYNEWS_REPO", ROOT / "mynews"))
 
 
 def load_dotenv(path: Path) -> None:
@@ -25,7 +27,7 @@ def _find_claude() -> list[str]:
     found = shutil.which("claude")
     if found:
         return [found]
-    local = Path.home() / ".local" / "bin" / "claude.exe"
+    local = Path.home() / ".local" / "bin" / "claude"
     if local.exists():
         return [str(local)]
     raise RuntimeError("claude CLI not found; set CLAUDE_BIN in factory/.env")
@@ -34,9 +36,9 @@ def _find_claude() -> list[str]:
 @dataclass
 class Config:
     factory: Path = FACTORY
-    mynews_repo: Path = Path(r"C:\mywork\mynews")          # dev checkout (source of the clone URL, venv, dist/)
-    python: str = r"C:\mywork\mynews\.venv\Scripts\python.exe"  # has pytest + httpx + app deps
-    package_dir: Path = Path(r"C:\mywork\mynews\dist")     # the only dir the deployer accepts packages from
+    mynews_repo: Path = MYNEWS                              # dev checkout (source of the clone URL, venv, dist/)
+    python: str = str(MYNEWS / ".venv" / "bin" / "python")  # has pytest + httpx + app deps
+    package_dir: Path = MYNEWS / "dist"                     # the only dir the deployer accepts packages from
     app_url: str = "http://127.0.0.1:8000"
     deployer_url: str = "http://127.0.0.1:8765/mcp"
     deployer_token: str = ""

@@ -16,7 +16,7 @@ stdio MCP server that wraps the Jira Cloud REST API for the pipeline. It is not 
 ## Use from Claude
 MCP config (no secrets needed):
 ```json
-{"mcpServers":{"jira":{"type":"stdio","command":"C:/mywork/factory/.venv/Scripts/python.exe","args":["C:/mywork/factory/jira-mcp/server.py"]}}}
+{"mcpServers":{"jira":{"type":"stdio","command":"/path/to/factory/.venv/bin/python","args":["<myflow>/factory/jira-mcp/server.py"]}}}
 ```
 ```
 claude -p "..." --mcp-config jira.json --strict-mcp-config --allowedTools "mcp__jira__list_todo,mcp__jira__get_issue"
@@ -24,6 +24,6 @@ claude -p "..." --mcp-config jira.json --strict-mcp-config --allowedTools "mcp__
 
 ## Test
 ```
-.venv\Scripts\python -m pytest jira-mcp            # offline unit tests
-set JIRA_LIVE=1 & .venv\Scripts\python -m pytest jira-mcp   # + live KAN-4 round trip (restores its status)
+.venv/bin/python -m pytest jira-mcp            # offline unit tests
+JIRA_LIVE=1 .venv/bin/python -m pytest jira-mcp   # + live KAN-4 round trip (restores its status)
 ```

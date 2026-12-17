@@ -1,12 +1,13 @@
 """Core logic of the mynews deployer: stop / swap code / start / health-check / rollback.
 
-Kept free of MCP code so it can be tested directly. Windows-oriented (taskkill, detached processes).
+Kept free of MCP code so it can be tested directly. Linux: the app runs in its own session, so it survives a deployer restart.
 """
 from __future__ import annotations
 
 import hashlib
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import threading
@@ -19,6 +20,7 @@ from pathlib import Path
 import httpx
 
 REQUIRED_FILES = ("app/main.py", "VERSION", "requirements.txt")
+ROOT = Path(__file__).resolve().parents[2]   # holds factory/, mynews/ and runtime/ side by side
 
 
 @dataclass
@@ -31,8 +33,8 @@ class Config:
     @classmethod
     def from_env(cls) -> "Config":
         return cls(
-            runtime_dir=Path(os.environ.get("DEPLOYER_RUNTIME", r"C:\mywork\runtime\mynews")),
-            package_dir=Path(os.environ.get("DEPLOYER_PACKAGE_DIR", r"C:\mywork\mynews\dist")),
+            runtime_dir=Path(os.environ.get("DEPLOYER_RUNTIME", ROOT / "runtime" / "mynews")),
+            package_dir=Path(os.environ.get("DEPLOYER_PACKAGE_DIR", ROOT / "mynews" / "dist")),
             app_port=int(os.environ.get("MYNEWS_PORT", "8000")),
         )
 
@@ -46,7 +48,7 @@ def _stamp() -> str:
 
 
 def _move(src: Path, dst: Path, retries: int = 15) -> None:
-    """Rename with retries: Windows keeps folders locked for a moment after a process dies."""
+    """Rename with retries, in case something briefly holds the folder."""
     for i in range(retries):
         try:
             src.rename(dst)
@@ -76,7 +78,7 @@ class Deployer:
     # ---------- helpers ----------
     @property
     def venv_python(self) -> Path:
-        return self.venv / "Scripts" / "python.exe"
+        return self.venv / "bin" / "python"
 
     def _read_pid(self) -> int | None:
         try:
@@ -86,8 +88,19 @@ class Deployer:
 
     @staticmethod
     def _pid_alive(pid: int) -> bool:
-        out = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/NH"], capture_output=True, text=True).stdout
-        return str(pid) in out
+        try:  # a zombie (exited, not yet reaped) counts as dead
+            stat = Path(f"/proc/{pid}/stat").read_text()
+        except OSError:
+            return False
+        return stat.rsplit(")", 1)[1].split()[0] != "Z"
+
+    @staticmethod
+    def _is_app(pid: int) -> bool:
+        """Guard against a stale PID file: the number may since belong to another process."""
+        try:
+            return b"app.main:app" in Path(f"/proc/{pid}/cmdline").read_bytes()
+        except OSError:
+            return False
 
     def _health(self) -> tuple[bool, str | None]:
         try:
@@ -139,12 +152,18 @@ class Deployer:
     def _stop(self) -> dict:
         pid = self._read_pid()
         stopped = False
-        if pid and self._pid_alive(pid):
-            subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True)
-            for _ in range(20):
+        if pid and self._pid_alive(pid) and self._is_app(pid):
+            for sig in (signal.SIGTERM, signal.SIGKILL):   # ask first, then force
+                try:
+                    os.killpg(pid, sig)                    # the app leads its own process group
+                except ProcessLookupError:
+                    break
+                for _ in range(20):
+                    if not self._pid_alive(pid):
+                        break
+                    time.sleep(0.25)
                 if not self._pid_alive(pid):
                     break
-                time.sleep(0.25)
             stopped = True
         self.pid_file.unlink(missing_ok=True)
         return {"stopped": stopped, "pid": pid}
@@ -156,13 +175,11 @@ class Deployer:
             raise DeployError(f"port {self.cfg.app_port} already answers /health; "
                               "something else (not managed by the deployer) is running there")
         log = open(self.log_file, "ab")
-        flags = (subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
-                 | subprocess.CREATE_NO_WINDOW)
         proc = subprocess.Popen(
             [str(self.venv_python), "-m", "uvicorn", "app.main:app",
              "--host", "127.0.0.1", "--port", str(self.cfg.app_port)],
             cwd=self.current, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-            creationflags=flags,
+            start_new_session=True,
         )
         self.pid_file.write_text(str(proc.pid))
         deadline = time.time() + self.cfg.health_timeout

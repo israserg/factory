@@ -23,7 +23,7 @@ Rules:
 - Tools: create and edit files ONLY with the Write and Edit tools (never with shell redirection or heredocs). Run
   commands ONLY with the Bash tool, each exactly in the form `{{python}} scripts/test_local.py` or
   `{{python}} scripts/package.py`: no `cd` (your working directory is already the repository), no `&&` or `;`
-  chaining, and no PowerShell (it is not available).
+  chaining.
 - Never stop to ask questions: nobody is available to answer. Where the instructions leave something open, choose the
   simplest sensible default and mention that choice in `summary`.
 - Only if the task truly cannot be done (for example it contradicts the code or needs something we do not have),

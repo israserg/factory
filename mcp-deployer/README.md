@@ -4,8 +4,8 @@ Long-running MCP server (streamable HTTP) that patches and restarts the local `m
 
 ## Run
 ```
-powershell scripts\start-deployer.ps1     # background, http://127.0.0.1:8765/mcp, logs in C:\mywork\runtime
-powershell scripts\stop-deployer.ps1      # stops only the deployer; mynews keeps running
+scripts/start-deployer.sh     # background, http://127.0.0.1:8765/mcp, logs in <myflow>/runtime
+scripts/stop-deployer.sh      # stops only the deployer; mynews keeps running
 ```
 Needs `DEPLOYER_TOKEN` in `factory/.env` (git-ignored). Clients send `Authorization: Bearer <token>`.
 
@@ -17,14 +17,14 @@ Needs `DEPLOYER_TOKEN` in `factory/.env` (git-ignored). Clients send `Authorizat
 | `restart` | restart the deployed version |
 | `rollback` | restore the most recent backup and restart |
 
-Packages are accepted only from `C:\mywork\mynews\dist` (override `DEPLOYER_PACKAGE_DIR`), must contain `app/main.py`, `VERSION`, `requirements.txt`, and may not contain absolute or `..` paths.
+Packages are accepted only from `<myflow>/mynews/dist` (override `DEPLOYER_PACKAGE_DIR`), must contain `app/main.py`, `VERSION`, `requirements.txt`, and may not contain absolute or `..` paths.
 
-## Runtime layout (`C:\mywork\runtime\mynews`, override `DEPLOYER_RUNTIME`)
+## Runtime layout (`<myflow>/runtime/mynews`, override `DEPLOYER_RUNTIME`)
 `current/` live code, `backups/` previous versions (`failed-*`, `rolledback-*` are kept for inspection), `staging/`, `run/` (pid, log), `venv/`.
 
 ## Test
 ```
-.venv\Scripts\python -m pytest mcp-deployer      # uses a temp runtime and port 18000
+.venv/bin/python -m pytest mcp-deployer      # uses a temp runtime and port 18000
 ```
 
 ## Use from Claude

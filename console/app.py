@@ -218,7 +218,7 @@ def check_env() -> dict:
     return out
 
 
-RUNTIME = Path(os.environ.get("RUNTIME_DIR", r"C:\mywork\runtime"))
+RUNTIME = Path(os.environ.get("RUNTIME_DIR", FACTORY.parent / "runtime"))
 _start_lock = threading.Lock()
 
 
@@ -233,15 +233,16 @@ def deployer_tool(name: str, timeout: float = 60) -> dict:
 
 
 def start_deployer() -> dict:
-    """Launch the deployer MCP server detached in the background (same as scripts/start-deployer.ps1)."""
+    """Launch the deployer MCP server detached in the background (same as scripts/start-deployer.sh)."""
     if check_env()["deployer"]:
         return {"ok": True, "message": "Deployer MCP is already running."}
     RUNTIME.mkdir(parents=True, exist_ok=True)
-    subprocess.Popen(
+    proc = subprocess.Popen(
         [sys.executable, str(FACTORY / "mcp-deployer" / "server.py")], cwd=FACTORY / "mcp-deployer",
         stdout=open(RUNTIME / "deployer.log", "ab"), stderr=open(RUNTIME / "deployer.err.log", "ab"),
         stdin=subprocess.DEVNULL,
-        creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW)
+        start_new_session=True)
+    (RUNTIME / "deployer.pid").write_text(str(proc.pid))
     for _ in range(40):
         time.sleep(0.5)
         if check_env()["deployer"]:

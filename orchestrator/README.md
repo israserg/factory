@@ -22,17 +22,17 @@ Runs the "task to production" pipeline. The order of stages is plain code; the w
 
 ## Prerequisites
 - `factory/.env` with `JIRA_*` and `DEPLOYER_TOKEN`
-- deployer running: `powershell scripts\start-deployer.ps1`
+- deployer running: `scripts/start-deployer.sh`
 - a baseline mynews deployed and running on :8000 (stage 3 needs it)
 - mynews `origin` reachable (stage 2 clones it; stage 6 pushes to it)
 
 ## Usage
 ```
-.venv\Scripts\python orchestrator\run_pipeline.py --dry-run                 # all stages, no Jira writes, no push
-.venv\Scripts\python orchestrator\run_pipeline.py                           # full run
-.venv\Scripts\python orchestrator\run_pipeline.py --run-id X --only 3       # re-run one stage from saved state
-.venv\Scripts\python orchestrator\run_pipeline.py --run-id X --from 4       # continue from a stage
-.venv\Scripts\python orchestrator\run_pipeline.py --no-push                 # commit locally only
+.venv/bin/python orchestrator/run_pipeline.py --dry-run                 # all stages, no Jira writes, no push
+.venv/bin/python orchestrator/run_pipeline.py                           # full run
+.venv/bin/python orchestrator/run_pipeline.py --run-id X --only 3       # re-run one stage from saved state
+.venv/bin/python orchestrator/run_pipeline.py --run-id X --from 4       # continue from a stage
+.venv/bin/python orchestrator/run_pipeline.py --no-push                 # commit locally only
 ```
 Limits per agent stage (turns, USD budget, timeout) are in `config.py`.
 
@@ -41,5 +41,5 @@ Limits per agent stage (turns, USD budget, timeout) are in `config.py`.
 
 ## Test
 ```
-.venv\Scripts\python -m pytest orchestrator     # offline, uses fake_claude.py instead of the real CLI
+.venv/bin/python -m pytest orchestrator     # offline, uses fake_claude.py instead of the real CLI
 ```

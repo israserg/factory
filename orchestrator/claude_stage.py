@@ -22,7 +22,7 @@ def write_mcp_config(path: Path, cfg: Config, servers: list[str]) -> Path:
     if "jira" in servers:
         conf["jira"] = {
             "type": "stdio",
-            "command": Path(cfg.factory / ".venv" / "Scripts" / "python.exe").as_posix(),
+            "command": Path(cfg.factory / ".venv" / "bin" / "python").as_posix(),
             "args": [(cfg.factory / "jira-mcp" / "server.py").as_posix()],
         }
     if "deployer" in servers:

@@ -65,7 +65,7 @@ def deployer_call(cfg: Config, tool: str, arguments: dict | None = None) -> dict
             "Accept": "application/json, text/event-stream"})
     except httpx.HTTPError as e:
         raise StageFailure(f"deployer unreachable at {cfg.deployer_url}: {e} "
-                           f"(start it with scripts\\start-deployer.ps1)")
+                           f"(start it with scripts/start-deployer.sh)")
     if r.status_code != 200:
         raise StageFailure(f"deployer returned HTTP {r.status_code}")
     res = r.json().get("result", {})
@@ -223,8 +223,7 @@ def implement(ctx, cfg, run_dir, log):
     prompt = render(cfg, "implement", branch=branch, python=py, instructions=instructions_text(ctx, run_dir))
     tools = ["Read", "Edit", "Write", "Glob", "Grep", f"Bash({py}:*)", "Bash(git status:*)", "Bash(git diff:*)"]
     res = run_claude(cfg, "implement", prompt, cwd=work, schema=IMPLEMENT_SCHEMA, allowed_tools=tools,
-                     run_dir=run_dir, permission_mode="acceptEdits",
-                     disallowed_tools=["PowerShell"])   # only Bash with the whitelisted python commands
+                     run_dir=run_dir, permission_mode="acceptEdits")
     ctx["_cost"] = res["cost_usd"]
     out = res["output"]
     if res["permission_denials"]:
@@ -336,7 +335,7 @@ def commit(ctx, cfg, run_dir, log):
     dev = cfg.mynews_repo
     if not git(dev, "status", "--porcelain") and git(dev, "rev-parse", "--abbrev-ref", "HEAD") == "main":
         if sh(["git", "pull", "-q", "--ff-only"], dev, check=False).returncode == 0:
-            log("dev checkout c:\\mywork\\mynews fast-forwarded")
+            log(f"dev checkout {dev} fast-forwarded")
 
 
 # ---------------------------------------------------------------- 7. close

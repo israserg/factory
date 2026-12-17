@@ -1,7 +1,7 @@
 """Integration tests for the deployer: they really create a venv, start/stop uvicorn and swap code.
 
 Uses a temp runtime dir and port 18000 so it never touches the real runtime or port 8000.
-Needs the mynews repo (default C:\\mywork\\mynews, override with MYNEWS_REPO) and network for pip.
+Needs the mynews repo (default ../mynews next to factory, override with MYNEWS_REPO) and network for pip.
 """
 import os
 import zipfile
@@ -11,7 +11,7 @@ import pytest
 
 from deployer import Config, Deployer
 
-MYNEWS_REPO = Path(os.environ.get("MYNEWS_REPO", r"C:\mywork\mynews"))
+MYNEWS_REPO = Path(os.environ.get("MYNEWS_REPO", Path(__file__).resolve().parents[2] / "mynews"))
 PORT = 18000
 
 
