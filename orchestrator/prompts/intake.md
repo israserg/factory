@@ -24,12 +24,14 @@ Do the following, in order:
    (placeholder or test text such as "my first issue"), do not invent a task; use outcome `unclear`.
    Otherwise use outcome `unclear` ONLY if the task cannot be implemented at all (self-contradictory, needs access or data we
    do not have, or has nothing to do with the mynews app). In that case {{unclear_action}} and put the reason in `reason`.
-Before choosing `ready`, answer three questions honestly in `checks`, from the ticket text and the code:
+Before choosing `ready`, answer four questions honestly in `checks`, from the ticket text and the code:
 - `names_a_change`: does the ticket say WHAT to change in this app? ("improve it", "something", "fix the bug" with
   no symptom = false.)
 - `expected_result_clear`: could you tell its author what they will see afterwards, without guessing what they want?
   Small details (an exact shade, a label's wording) may be assumed; the goal of the change may not.
 - `testable`: can an HTTP black-box test tell the old app from the new one?
+- `allowed_files`: can it be done without changing {{protected}}? These are CI and helper scripts that the pipeline
+  may not edit (a ticket about a GitHub workflow or the build and test scripts is false).
 If any answer is false, use outcome `unclear`, and in `reason` tell the author what to add to the ticket.
 In `understanding`, write one or two sentences: what you will change and how the author will see it
 (empty only for `no_tasks` or when you did not understand the task).

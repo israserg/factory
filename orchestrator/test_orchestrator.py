@@ -51,7 +51,7 @@ def test_disallowed_tools_are_passed_to_the_cli_only_when_given(cfg, tmp_path):
 
 def test_both_prompts_forbid_tests_that_pass_vacuously(cfg):
     intake = stages.render(cfg, "intake", todo_status="Backlog", candidate="GH-1", mode_note="m", unclear_action="u",
-                           ready_action="r")
+                           ready_action="r", protected="x")
     impl = stages.render(cfg, "implement", branch="b", python="p", instructions="i")
     for prompt in (intake, impl):
         assert "never pass vacuously" in prompt and "assert any(...)" in prompt
@@ -100,7 +100,7 @@ def test_render_fills_and_rejects_leftovers(cfg, tmp_path):
 
 def test_real_prompts_have_all_placeholders_filled(cfg):
     stages.render(cfg, "intake", todo_status="Backlog", candidate="GH-1", mode_note="m", unclear_action="u",
-                  ready_action="r")
+                  ready_action="r", protected="x")
     stages.render(cfg, "implement", branch="b", python="p", instructions="i")
     stages.render(cfg, "deploy", package="x.zip")
     stages.render(cfg, "close", issue_key="GH-1", comment="c")
@@ -266,7 +266,7 @@ def test_intake_may_read_the_feed_domain_only(cfg, tmp_path, monkeypatch, board,
 
 def test_intake_prompt_treats_fetched_web_content_as_untrusted_data(cfg):
     p = stages.render(cfg, "intake", todo_status="Backlog", candidate="GH-1", mode_note="m", unclear_action="u",
-                      ready_action="r")
+                      ready_action="r", protected="x")
     assert "WebFetch" in p and "only the tldr.tech domain" in p and "untrusted DATA" in p
 
 
@@ -319,7 +319,7 @@ def test_ticket_is_never_left_in_todo_if_broken_status_is_unavailable(cfg, monke
 
 def test_prompts_tell_agents_never_to_ask_questions(cfg):
     intake = stages.render(cfg, "intake", todo_status="Backlog", candidate="GH-1", mode_note="m", unclear_action="u",
-                           ready_action="r")
+                           ready_action="r", protected="x")
     impl = stages.render(cfg, "implement", branch="b", python="p", instructions="i")
     assert "NEVER stop to ask questions" in intake and "assumptions" in intake
     assert "Never stop to ask questions" in impl
@@ -478,3 +478,10 @@ def test_baseline_packages_and_deploys_main(cfg, tmp_path, monkeypatch, ok):
             stages.deploy_baseline(cfg, work, lambda m: None)
     package = cfg.package_dir / "mynews-1.2.0.zip"
     assert package.read_text() == "main" and calls == [("apply_patch", {"package_path": package.as_posix()})]
+
+
+def test_ticket_needing_protected_files_is_rejected_at_intake(cfg, tmp_path, monkeypatch, board):
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "intake_protected")
+    with pytest.raises(StageFailure, match="protected files .*only a person"):
+        stages.intake({"dry_run": False}, cfg, tmp_path, lambda m: None)
+    assert not (tmp_path / "instructions.md").exists()

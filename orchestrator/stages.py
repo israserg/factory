@@ -113,11 +113,14 @@ def sync_dev_checkout(cfg: Config, log) -> None:
 
 
 # ---------------------------------------------------------------- 1. intake
-# All three must be true, or the ticket is not implemented (checked here, not left to the agent's `outcome`).
+# The implementing agent may not change what checks its own work.
+PROTECTED = (".github/", "scripts/", "ci/offline_app.py")
+# All of these must be true, or the ticket is not implemented (checked here, not left to the agent's `outcome`).
 INTAKE_CHECKS = {
     "names_a_change": "the ticket does not say what to change",
     "expected_result_clear": "the ticket does not say what the result should be",
     "testable": "the result cannot be checked by an HTTP test against the running app",
+    "allowed_files": f"it needs changes to protected files ({', '.join(PROTECTED)}), which only a person may make",
 }
 INTAKE_SCHEMA = {
     "type": "object",
@@ -166,7 +169,8 @@ def intake(ctx, cfg, run_dir, log):
         ready = "move the issue to 'In Progress' with `transition_issue`"
         tools = ["mcp__github__list_todo", "mcp__github__get_issue", "mcp__github__transition_issue"]
     prompt = render(cfg, "intake", todo_status=cfg.todo_status, candidate=candidate, mode_note=mode,
-                    unclear_action=unclear, ready_action=ready)
+                    unclear_action=unclear, ready_action=ready,
+                    protected=", ".join(f"`{p}`" for p in PROTECTED))
     # Read-only web access, limited to the feed's own domain, so the agent can look at the real feed content
     # instead of guessing (fetched pages are untrusted data; the prompt says so).
     web = f"WebFetch(domain:{cfg.feed_domain})"
@@ -227,10 +231,6 @@ IMPLEMENT_SCHEMA = {
 def _clone_url(cfg: Config) -> str:
     p = sh(["git", "remote", "get-url", "origin"], cfg.mynews_repo, check=False)
     return p.stdout.strip() or str(cfg.mynews_repo)
-
-
-# The implementing agent may not change what checks its own work.
-PROTECTED = (".github/", "scripts/", "ci/offline_app.py")
 
 
 def deploy_baseline(cfg: Config, work: Path, log) -> None:
