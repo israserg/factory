@@ -1,7 +1,7 @@
-"""Task-to-production pipeline: Jira task -> Claude agent -> tests -> deploy via MCP -> tests -> commit -> Jira Done.
+"""Task-to-production pipeline: GitHub ticket -> Claude agent -> tests -> deploy via MCP -> tests -> commit -> ticket Done.
 
 Examples:
-  python orchestrator/run_pipeline.py --dry-run                       # all stages, no Jira writes, no push
+  python orchestrator/run_pipeline.py --dry-run                       # all stages, no ticket writes, no push
   python orchestrator/run_pipeline.py                                  # full run (takes the oldest To Do issue)
   python orchestrator/run_pipeline.py --run-id 20261119-1500 --only 3  # re-run one stage of an existing run
   python orchestrator/run_pipeline.py --run-id X --from 3              # continue from stage 3
@@ -12,6 +12,7 @@ import argparse
 import json
 import sys
 import time
+import traceback
 from datetime import datetime
 from pathlib import Path
 
@@ -46,7 +47,7 @@ def main() -> int:
     ap.add_argument("--only", type=int, choices=range(1, 8), metavar="N", help="run only stage N (1-7)")
     ap.add_argument("--from", dest="from_", type=int, choices=range(1, 8), metavar="N", default=1)
     ap.add_argument("--to", type=int, choices=range(1, 8), metavar="N", default=7)
-    ap.add_argument("--dry-run", action="store_true", help="no Jira writes, no git push, no Jira close")
+    ap.add_argument("--dry-run", action="store_true", help="no ticket writes, no git push, no ticket close")
     ap.add_argument("--no-push", action="store_true", help="commit locally but do not push to GitHub")
     args = ap.parse_args()
 
@@ -97,7 +98,10 @@ def main() -> int:
                 log(f"stopped: {ctx['stop_reason']}")
                 save_ctx(run_dir, ctx)
                 break
-        except StageFailure as e:
+        except Exception as e:  # noqa: BLE001 - a bug must also roll back and park the ticket
+            if not isinstance(e, StageFailure):
+                logf.write(traceback.format_exc())
+                e = StageFailure(f"unexpected pipeline error: {type(e).__name__}: {e}")
             ctx["stages"][name] = {"status": "failed", "seconds": round(time.time() - t0, 1),
                                    "cost_usd": ctx.pop("_cost", 0.0)}
             ctx["status"], ctx["error"] = "failed", str(e)

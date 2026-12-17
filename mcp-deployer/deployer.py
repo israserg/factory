@@ -21,6 +21,12 @@ import httpx
 
 REQUIRED_FILES = ("app/main.py", "VERSION", "requirements.txt")
 ROOT = Path(__file__).resolve().parents[2]   # holds factory/, mynews/ and runtime/ side by side
+# Not passed on to the app or to pip: the app is code an agent wrote.
+SECRET_ENV = ("GITHUB_TOKEN", "JIRA_TOKEN", "JIRA_EMAIL", "DEPLOYER_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN")
+
+
+def _clean_env() -> dict[str, str]:
+    return {k: v for k, v in os.environ.items() if k not in SECRET_ENV}
 
 
 @dataclass
@@ -179,7 +185,7 @@ class Deployer:
             [str(self.venv_python), "-m", "uvicorn", "app.main:app",
              "--host", "127.0.0.1", "--port", str(self.cfg.app_port)],
             cwd=self.current, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-            start_new_session=True,
+            start_new_session=True, env=_clean_env(),
         )
         self.pid_file.write_text(str(proc.pid))
         deadline = time.time() + self.cfg.health_timeout
@@ -232,7 +238,7 @@ class Deployer:
         if self.req_hash_file.exists() and self.req_hash_file.read_text().strip() == digest:
             return
         r = subprocess.run([str(self.venv_python), "-m", "pip", "install", "-q", "-r", str(req)],
-                           capture_output=True, text=True)
+                           capture_output=True, text=True, env=_clean_env())
         if r.returncode != 0:
             raise DeployError(f"pip install failed: {r.stderr[-500:]}")
         self.req_hash_file.write_text(digest)

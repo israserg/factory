@@ -35,6 +35,6 @@ Rules:
 
 ## Result
 
-Return the structured result: `outcome` (done | failed), `summary` (what you changed, 2-4 sentences, for a Jira
-comment), `version` (the new VERSION string), `package` (path of the zip, relative to this directory),
+Return the structured result: `outcome` (done | failed), `summary` (what you changed, 2-4 sentences, for a
+comment on the ticket), `version` (the new VERSION string), `package` (path of the zip, relative to this directory),
 `test_files` (list of test files you added or changed, relative paths like `tests/test_stats.py`).

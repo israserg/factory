@@ -1,14 +1,13 @@
 """The 7 pipeline stages.
 
 Agent stages (1 intake, 2 implement, 4 deploy, 7 close) call `claude -p`; after each one we re-check the outcome
-ourselves (Jira status, files, /version) instead of trusting the agent's report. Stages 3, 5, 6 are plain code.
+ourselves (ticket status, files, /version) instead of trusting the agent's report. Stages 3, 5, 6 are plain code.
 Each stage takes (ctx, cfg, run_dir, log) and either returns normally, returns "stop" (graceful end),
 or raises StageFailure.
 """
 from __future__ import annotations
 
 import json
-import os
 import re
 import shutil
 import subprocess
@@ -18,30 +17,29 @@ from pathlib import Path
 
 import httpx
 
-from claude_stage import StageFailure, run_claude
-from config import FACTORY, Config
+from claude_stage import StageFailure, check_login, run_claude
+from config import FACTORY, Config, clean_env
 
-sys.path.insert(0, str(FACTORY / "jira-mcp"))
-from jira_client import Jira, JiraError  # noqa: E402
+sys.path.insert(0, str(FACTORY / "github-mcp"))
+from github_client import GitHub, GitHubError  # noqa: E402
 
-KEY_RE = re.compile(r"^[A-Z][A-Z0-9_]+-\d+$")
 COAUTHOR = "Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>"
 
 
 # ---------------------------------------------------------------- helpers
 def render(cfg: Config, name: str, /, **values) -> str:
     text = (cfg.prompts_dir / f"{name}.md").read_text(encoding="utf-8")
-    for k, v in values.items():
-        text = text.replace("{{" + k + "}}", str(v))
-    left = re.findall(r"\{\{(\w+)\}\}", text)
+    # Check and fill the TEMPLATE in one pass: inserted values (ticket text, instructions) may contain {{...}}
+    # of their own, which must reach the agent unchanged.
+    left = [k for k in re.findall(r"\{\{(\w+)\}\}", text) if k not in values]
     if left:
         raise RuntimeError(f"prompt {name}: unfilled placeholders {left}")
-    return text
+    return re.sub(r"\{\{(\w+)\}\}", lambda m: str(values[m.group(1)]), text)
 
 
 def sh(cmd: list[str], cwd: Path, check: bool = True, env: dict | None = None) -> subprocess.CompletedProcess:
     p = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, encoding="utf-8",
-                       env={**os.environ, **(env or {})})
+                       env={**clean_env(), **(env or {})})
     if check and p.returncode != 0:
         raise StageFailure(f"command failed ({p.returncode}): {' '.join(cmd)}\n{(p.stderr or p.stdout)[-600:]}")
     return p
@@ -51,8 +49,8 @@ def git(cwd: Path, *args: str, check: bool = True) -> str:
     return sh(["git", *args], cwd, check).stdout.strip()
 
 
-def jira_client() -> Jira:
-    return Jira(os.environ["JIRA_SITE"], os.environ["JIRA_EMAIL"], os.environ["JIRA_TOKEN"])
+def github_client() -> GitHub:
+    return GitHub.from_env()
 
 
 def deployer_call(cfg: Config, tool: str, arguments: dict | None = None) -> dict:
@@ -105,88 +103,97 @@ def instructions_text(ctx: dict, run_dir: Path) -> str:
 
 
 # ---------------------------------------------------------------- 1. intake
+# All three must be true, or the ticket is not implemented (checked here, not left to the agent's `outcome`).
+INTAKE_CHECKS = {
+    "names_a_change": "the ticket does not say what to change",
+    "expected_result_clear": "the ticket does not say what the result should be",
+    "testable": "the result cannot be checked by an HTTP test against the running app",
+}
 INTAKE_SCHEMA = {
     "type": "object",
     "properties": {
         "outcome": {"type": "string", "enum": ["ready", "unclear", "no_tasks"]},
         "issue_key": {"type": "string"}, "title": {"type": "string"},
         "instructions_md": {"type": "string"}, "reason": {"type": "string"},
+        "understanding": {"type": "string"},
+        "checks": {"type": "object", "properties": {k: {"type": "boolean"} for k in INTAKE_CHECKS},
+                   "required": list(INTAKE_CHECKS)},
         "assumptions": {"type": "array", "items": {"type": "string"}},
     },
-    "required": ["outcome", "issue_key", "title", "instructions_md", "assumptions", "reason"],
+    "required": ["outcome", "issue_key", "title", "instructions_md", "assumptions", "reason",
+                 "understanding", "checks"],
 }
-
-
-def title_names_app(title: str, app_name: str) -> bool:
-    """True if the app name appears in the title as a whole word, case-insensitive ('MyNews: ...' yes, 'mynewsfeed' no)."""
-    return re.search(rf"(?<![A-Za-z0-9_]){re.escape(app_name)}(?![A-Za-z0-9_])", title, re.IGNORECASE) is not None
-
-
-def assign_ticket(j: Jira, cfg: Config, key: str) -> None:
-    """Make the pipeline's owner account the assignee of the ticket."""
-    j.assign(key, j.resolve_assignee(cfg.project, cfg.assignee_name))
 
 
 def intake(ctx, cfg, run_dir, log):
     dry = ctx["dry_run"]
-    try:  # read-only: which ticket will the agent take? (the oldest in To Do)
-        todo = jira_client().list_issues(cfg.project)
-    except (JiraError, KeyError) as e:
-        raise StageFailure(f"cannot read Jira: {e!r}")
+    try:  # read-only: which ticket will the agent take? (the oldest in the to-do status)
+        todo = github_client().list_issues(cfg.todo_status)
+    except GitHubError as e:
+        raise StageFailure(f"cannot read the GitHub board: {e}")
     if not todo:
-        ctx["stop_reason"] = "no tasks in 'To Do'"
+        ctx["stop_reason"] = f"no tasks in '{cfg.todo_status}'"
         return "stop"
     candidate = todo[0]["key"]
     ctx["issue_key"] = candidate   # known from here on, so any later failure can be recorded on the ticket
     ctx["title"] = todo[0]["summary"]
-    if not title_names_app(ctx["title"], cfg.app_name):  # strict ticket format, checked by code before any agent runs
-        raise StageFailure(f"{candidate} does not follow the required format: the title must contain the target "
-                           f"application name '{cfg.app_name}' (title was: {ctx['title']!r}). "
-                           f"Please rewrite the title, e.g. '{cfg.app_name}: <what to change>'.")
 
     if dry:
-        mode = ("DRY RUN: you must NOT change anything in Jira (no transition_issue, no add_comment; those tools are "
+        mode = ("DRY RUN: you must NOT change anything on GitHub (no transition_issue, no add_comment; those tools are "
                 "not available). Ignore the .venv/ and dist/ folders when reading code.")
         unclear = "do NOT comment on the issue (dry run)"
         ready = "do NOT move it (dry run)"
-        tools = ["mcp__jira__list_todo", "mcp__jira__get_issue"]
+        tools = ["mcp__github__list_todo", "mcp__github__get_issue"]
     else:
         mode = "Ignore the .venv/ and dist/ folders when reading code."
         unclear = "do NOT comment on the issue and do NOT change its status (the pipeline records the failure itself)"
         ready = "move the issue to 'In Progress' with `transition_issue`"
-        tools = ["mcp__jira__list_todo", "mcp__jira__get_issue", "mcp__jira__transition_issue"]
-    prompt = render(cfg, "intake", project=cfg.project, candidate=candidate, mode_note=mode,
+        tools = ["mcp__github__list_todo", "mcp__github__get_issue", "mcp__github__transition_issue"]
+    prompt = render(cfg, "intake", todo_status=cfg.todo_status, candidate=candidate, mode_note=mode,
                     unclear_action=unclear, ready_action=ready)
     # Read-only web access, limited to the feed's own domain, so the agent can look at the real feed content
     # instead of guessing (fetched pages are untrusted data; the prompt says so).
     web = f"WebFetch(domain:{cfg.feed_domain})"
     res = run_claude(cfg, "intake", prompt, cwd=cfg.mynews_repo, schema=INTAKE_SCHEMA,
-                     allowed_tools=tools + ["Read", "Glob", "Grep", web], run_dir=run_dir, mcp_servers=["jira"])
+                     allowed_tools=tools + ["Read", "Glob", "Grep", web], run_dir=run_dir, mcp_servers=["github"])
     ctx["_cost"] = res["cost_usd"]
     out = res["output"]
     if out["outcome"] == "no_tasks" or out["issue_key"] != candidate:
-        raise StageFailure(f"the agent took {out['issue_key']!r} ({out['outcome']}) but the oldest To Do is {candidate}")
+        raise StageFailure(f"the agent took {out['issue_key']!r} ({out['outcome']}) but the oldest {cfg.todo_status} ticket is {candidate}")
     ctx["title"] = out["title"]
     if out["outcome"] == "unclear":
         raise StageFailure(f"{candidate} cannot be implemented: {out['reason']}")
+    failed = [why for check, why in INTAKE_CHECKS.items() if out["checks"].get(check) is not True]
+    understanding = out["understanding"].strip()
+    if failed or not understanding:
+        why = "; ".join(failed) or "the agent could not restate the task"
+        raise StageFailure(f"{candidate} cannot be implemented: {why}. {out['reason']}")
+    ctx["understanding"] = understanding
     if len(out["instructions_md"].strip()) < 100:
         raise StageFailure("intake returned empty/too short instructions")
     (run_dir / "instructions.md").write_text(out["instructions_md"], encoding="utf-8")
     ctx["assumptions"] = [a.strip() for a in out.get("assumptions", []) if a.strip()]
     log(f"task {out['issue_key']}: {out['title']}")
+    log(f"understood as: {understanding}")
     if ctx["assumptions"]:
         log(f"assumptions (no questions asked): {'; '.join(ctx['assumptions'])}")
     if not dry:  # verify the agent really moved it, then take ownership of the ticket
-        j = jira_client()
-        status = j.get_issue(candidate)["status"]
+        gh = github_client()
+        status = gh.get_issue(candidate)["status"]
         if status != "In Progress":
             raise StageFailure(f"{candidate} should be 'In Progress' but is '{status}'")
-        ctx["jira_in_progress"] = True
+        ctx["ticket_in_progress"] = True
         try:
-            assign_ticket(j, cfg, candidate)
-        except JiraError as e:
-            raise StageFailure(f"could not assign {candidate} to {cfg.assignee_name}: {e}")
-        log(f"{candidate} is In Progress and assigned to {cfg.assignee_name}")
+            gh.assign(candidate, cfg.assignee)
+        except GitHubError as e:
+            raise StageFailure(f"could not assign {candidate} to {cfg.assignee}: {e}")
+        log(f"{candidate} is In Progress and assigned to {cfg.assignee}")
+        assumed = "".join(f"\n- {a}" for a in ctx["assumptions"]) or " none"
+        try:
+            gh.add_comment(candidate, f"Automated pipeline: I understood the task and can implement it.\n\n"
+                                      f"{understanding}\n\nAssumptions:{assumed}")
+        except GitHubError as e:
+            raise StageFailure(f"could not comment on {candidate}: {e}")
 
 
 # ---------------------------------------------------------------- 2. implement
@@ -320,7 +327,7 @@ def commit(ctx, cfg, run_dir, log):
     if len(subject) > 72:
         subject = subject[:71].rstrip() + "…"
     msg = (f"{subject}\n\n{ctx['summary']}\n\n"
-           f"Version: {ctx['version']}\nJira: {ctx['issue_key']}\nPipeline run: {ctx['run_id']}\n\n{COAUTHOR}\n")
+           f"Version: {ctx['version']}\nTicket: {ctx['issue_key']}\nPipeline run: {ctx['run_id']}\n\n{COAUTHOR}\n")
     git(work, "commit", "-q", "-m", msg)
     ctx["commit"] = git(work, "rev-parse", "--short", "HEAD")
     git(work, "checkout", "-q", "main")
@@ -348,7 +355,7 @@ CLOSE_SCHEMA = {
 
 def close(ctx, cfg, run_dir, log):
     if ctx["dry_run"]:
-        log("dry run: Jira not touched")
+        log("dry run: GitHub ticket not touched")
         return
     tb, ta = ctx["tests_before"], ctx["tests_after"]
     assumed = ctx.get("assumptions") or []
@@ -360,32 +367,37 @@ def close(ctx, cfg, run_dir, log):
                f"{ta['failed']} failed.\nRun: {ctx['run_id']}")
     prompt = render(cfg, "close", issue_key=ctx["issue_key"], comment=comment)
     res = run_claude(cfg, "close", prompt, cwd=run_dir, schema=CLOSE_SCHEMA,
-                     allowed_tools=["mcp__jira__add_comment", "mcp__jira__transition_issue", "mcp__jira__get_issue"],
-                     run_dir=run_dir, mcp_servers=["jira"])
+                     allowed_tools=["mcp__github__add_comment", "mcp__github__transition_issue", "mcp__github__get_issue"],
+                     run_dir=run_dir, mcp_servers=["github"])
     ctx["_cost"] = res["cost_usd"]
-    status = jira_client().get_issue(ctx["issue_key"])["status"]
+    status = github_client().get_issue(ctx["issue_key"])["status"]
     if status != "Done":
         raise StageFailure(f"{ctx['issue_key']} should be 'Done' but is '{status}'")
     log(f"{ctx['issue_key']} is Done")
 
 
 def preflight(cfg: Config, first: int, last: int, dry_run: bool = False) -> None:
-    """Fail fast, before any Jira change or agent work, if something the selected stages need is missing."""
-    if any(n in range(first, last + 1) for n in (3, 4, 5)):
+    """Fail fast, before any ticket change or agent work, if something the selected stages need is missing."""
+    stages = range(first, last + 1)
+    if any(n in stages for n in (3, 4, 5)):
         deployer_call(cfg, "get_status")  # raises StageFailure if unreachable or token rejected
         if app_version(cfg) is None:
             raise StageFailure(f"mynews is not answering at {cfg.app_url}; deploy a baseline first")
+    if any(n in stages for n in (1, 2, 4, 7)):
+        check_login(cfg)
     if first <= 1 <= last and not dry_run:
-        # Failure handling needs the 'Build Broken' status and an assignable owner; without them a failed
+        # Failure handling needs the broken status and an assignable owner; without them a failed
         # ticket could not be parked and the next run would pick it up again.
         try:
-            j = jira_client()
-            if cfg.broken_status not in j.project_statuses(cfg.project):
-                raise StageFailure(f"Jira project {cfg.project} has no status '{cfg.broken_status}'; add it as a board "
-                                   f"column (failed tickets are moved there)")
-            j.resolve_assignee(cfg.project, cfg.assignee_name)
-        except (JiraError, KeyError) as e:
-            raise StageFailure(f"Jira preflight failed: {e!r}")
+            gh = github_client()
+            have = gh.project_statuses()
+            missing = [n for n in (cfg.todo_status, "In Progress", "Done", cfg.broken_status) if n not in have]
+            if missing:
+                raise StageFailure(f"the GitHub project has no status {missing} (it has {sorted(have)})")
+            if not gh.can_assign(cfg.assignee):
+                raise StageFailure(f"{cfg.assignee} cannot be assigned; add it as a collaborator of the repository")
+        except GitHubError as e:
+            raise StageFailure(f"GitHub preflight failed: {e}")
 
 
 STAGES = [
@@ -397,7 +409,7 @@ STAGES = [
 # ---------------------------------------------------------------- failure handling
 def cleanup_after_failure(ctx: dict, cfg: Config, stage_no: int, reason: str, log) -> None:
     """Undo what can be undone: roll the app back if the new version is live and tests failed; then record the
-    failure on the Jira ticket (comment, owner, status 'Build Broken'). Never raises."""
+    failure on the ticket (comment, owner, broken status). Never raises."""
     try:
         if ctx.get("deployed_new_version") and stage_no == 5:
             r = deployer_call(cfg, "rollback")
@@ -409,34 +421,34 @@ def cleanup_after_failure(ctx: dict, cfg: Config, stage_no: int, reason: str, lo
     if not key:
         return
     if ctx.get("dry_run"):
-        log(f"dry run: {key} left untouched in Jira")
+        log(f"dry run: {key} left untouched on GitHub")
         return
     stage_name = {n: name for n, name, _ in STAGES}.get(stage_no, str(stage_no))
     try:
-        j = jira_client()
-    except KeyError as e:
-        log(f"cannot update Jira, missing setting {e}")
+        gh = github_client()
+    except GitHubError as e:
+        log(f"cannot update GitHub: {e}")
         return
     note = " The app was rolled back to the previous version." if ctx.get("rolled_back") else ""
     try:
-        j.add_comment(key, f"Automated pipeline: this task could not be completed (stage {stage_no}, {stage_name}).\n\n"
+        gh.add_comment(key, f"Automated pipeline: this task could not be completed (stage {stage_no}, {stage_name}).\n\n"
                       f"{reason[:1500]}\n\n{note.strip()}\nThe ticket was moved to '{cfg.broken_status}'. "
                       f"Run: {ctx['run_id']}")
     except Exception as e:  # noqa: BLE001
         log(f"could not comment on {key}: {e}")
     try:
-        assign_ticket(j, cfg, key)
+        gh.assign(key, cfg.assignee)
     except Exception as e:  # noqa: BLE001
         log(f"could not assign {key}: {e}")
     try:
-        j.transition(key, cfg.broken_status)
-        ctx["jira_broken"] = True
+        gh.transition(key, cfg.broken_status)
+        ctx["ticket_broken"] = True
         log(f"{key}: commented and moved to {cfg.broken_status}")
     except Exception as e:  # noqa: BLE001
         log(f"could not move {key} to {cfg.broken_status}: {e}")
-        try:  # never leave it in 'To Do': the next run would pick the same ticket up again
-            if j.get_issue(key)["status"] == "To Do":
-                j.transition(key, "In Progress")
+        try:  # never leave it in the to-do status: the next run would pick the same ticket up again
+            if gh.get_issue(key)["status"] == cfg.todo_status:
+                gh.transition(key, "In Progress")
                 log(f"{key} parked in In Progress instead")
         except Exception as e2:  # noqa: BLE001
             log(f"could not park {key}: {e2}")

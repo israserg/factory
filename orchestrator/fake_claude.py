@@ -13,24 +13,28 @@ if mode == "garbage":
 elif mode == "error":
     print(json.dumps({"type": "result", "subtype": "error_max_turns", "is_error": True,
                       "terminal_reason": "max_turns", "result": "ran out of turns"}))
-elif mode == "intake_ambiguous":
+elif mode in ("intake_ambiguous", "intake_vague"):
     print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "num_turns": 2,
                       "total_cost_usd": 0.01, "permission_denials": [],
                       "structured_output": {
-                          "outcome": "ready", "issue_key": "KAN-9", "title": "Make it nicer",
+                          "outcome": "ready", "issue_key": "GH-9", "title": "Make it nicer",
                           "instructions_md": "## Task\n" + "Make the header bigger. " * 8 + "\n## Assumptions\n- 'nicer' = larger title",
-                          "assumptions": ["'nicer' interpreted as a larger header title", "  "], "reason": ""}}))
+                          "assumptions": ["'nicer' interpreted as a larger header title", "  "], "reason": "",
+                          "understanding": "Make the header title larger.",
+                          "checks": {"names_a_change": True, "testable": True,
+                                     "expected_result_clear": mode != "intake_vague"}}}))
 elif mode in ("intake_unclear", "intake_other"):
     print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "num_turns": 2,
                       "total_cost_usd": 0.01, "permission_denials": [],
                       "structured_output": {
                           "outcome": "unclear" if mode == "intake_unclear" else "ready",
-                          "issue_key": "KAN-9" if mode == "intake_unclear" else "KAN-77",
+                          "issue_key": "GH-9" if mode == "intake_unclear" else "GH-77",
                           "title": "Hook up the production database", "instructions_md": "",
-                          "assumptions": [], "reason": "needs credentials we do not have"}}))
+                          "assumptions": [], "reason": "needs credentials we do not have", "understanding": "",
+                          "checks": {}}}))
 elif mode == "no_structured":
     print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": "free text"}))
 else:
     print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "num_turns": 3,
                       "total_cost_usd": 0.0123, "permission_denials": [],
-                      "structured_output": {"outcome": "ready", "issue_key": "KAN-9"}}))
+                      "structured_output": {"outcome": "ready", "issue_key": "GH-9"}}))

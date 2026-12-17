@@ -11,6 +11,14 @@ ROOT = FACTORY.parent   # holds factory/, mynews/ and runtime/ side by side
 MYNEWS = Path(os.environ.get("MYNEWS_REPO", ROOT / "mynews"))
 
 
+# Never handed to agents, their tests or the deployed app: those run code written from ticket text.
+SECRET_ENV = ("GITHUB_TOKEN", "JIRA_TOKEN", "JIRA_EMAIL", "DEPLOYER_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN")
+
+
+def clean_env(keep: tuple[str, ...] = ()) -> dict[str, str]:
+    return {k: v for k, v in os.environ.items() if k not in SECRET_ENV or k in keep}
+
+
 def load_dotenv(path: Path) -> None:
     if not path.exists():
         return
@@ -45,10 +53,9 @@ class Config:
     state_dir: Path = FACTORY / "orchestrator" / "state"
     prompts_dir: Path = FACTORY / "orchestrator" / "prompts"
     claude_cmd: list[str] = field(default_factory=list)
-    project: str = "KAN"
-    assignee_name: str = "autong-r2pvi2pl4e"   # owner of tickets the pipeline works on (display name in Jira)
-    broken_status: str = "Build Broken"        # where tickets go when they cannot be implemented
-    app_name: str = "mynews"                   # every ticket title must name the target application
+    assignee: str = "israserg-bot"             # GitHub account that owns the tickets the pipeline works on
+    todo_status: str = "Backlog"               # the pipeline takes the oldest ticket in this status
+    broken_status: str = "Broken Issue"        # where tickets go when they cannot be implemented
     feed_domain: str = "tldr.tech"             # the only web domain the intake agent may read (WebFetch)
     # per-stage safety limits: (max_turns, max_budget_usd, timeout_seconds)
     limits: dict = field(default_factory=lambda: {
@@ -62,7 +69,7 @@ class Config:
     def load(cls) -> "Config":
         load_dotenv(FACTORY / ".env")
         cfg = cls(deployer_token=os.environ.get("DEPLOYER_TOKEN", ""))
-        cfg.assignee_name = os.environ.get("JIRA_ASSIGNEE_NAME", cfg.assignee_name)
-        cfg.broken_status = os.environ.get("JIRA_BROKEN_STATUS", cfg.broken_status)
+        cfg.assignee = os.environ.get("GITHUB_ASSIGNEE", cfg.assignee)
+        cfg.broken_status = os.environ.get("GITHUB_BROKEN_STATUS", cfg.broken_status)
         cfg.claude_cmd = _find_claude()
         return cfg

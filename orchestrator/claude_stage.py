@@ -9,21 +9,40 @@ import json
 import subprocess
 from pathlib import Path
 
-from config import Config
+from config import Config, clean_env
+
+
+def claude_env() -> dict[str, str]:
+    """The CLI needs its own login token and nothing else of ours."""
+    return clean_env(keep=("CLAUDE_CODE_OAUTH_TOKEN",))
+
+
+def check_login(cfg: Config) -> None:
+    """One tiny real call: an expired login must stop the run before any ticket is touched."""
+    cmd = [*cfg.claude_cmd, "-p", "--output-format", "json", "--setting-sources", "project",
+           "--no-session-persistence", "--strict-mcp-config", "--max-turns", "1", "--model", "haiku"]
+    try:
+        proc = subprocess.run(cmd, input="Reply with OK.", capture_output=True, text=True, encoding="utf-8",
+                              timeout=90, env=claude_env(), cwd=cfg.factory)
+        data = json.loads(proc.stdout)
+    except (subprocess.TimeoutExpired, json.JSONDecodeError) as e:
+        raise StageFailure(f"claude CLI check failed: {type(e).__name__}")
+    if data.get("is_error"):
+        raise StageFailure(f"claude CLI cannot run (check the login): {str(data.get('result'))[:300]}")
 
 
 class StageFailure(Exception):
-    """A stage could not complete; the message is human readable and goes to logs/Jira."""
+    """A stage could not complete; the message is human readable and goes to logs and the ticket."""
 
 
 def write_mcp_config(path: Path, cfg: Config, servers: list[str]) -> Path:
-    """Generate an MCP config for the given servers ('jira', 'deployer'). May contain a secret -> lives in state/."""
+    """Generate an MCP config for the given servers ('github', 'deployer'). May contain a secret -> lives in state/."""
     conf: dict = {}
-    if "jira" in servers:
-        conf["jira"] = {
+    if "github" in servers:          # the server reads its token from factory/.env itself
+        conf["github"] = {
             "type": "stdio",
             "command": Path(cfg.factory / ".venv" / "bin" / "python").as_posix(),
-            "args": [(cfg.factory / "jira-mcp" / "server.py").as_posix()],
+            "args": [(cfg.factory / "github-mcp" / "server.py").as_posix()],
         }
     if "deployer" in servers:
         conf["deployer"] = {
@@ -60,7 +79,7 @@ def run_claude(cfg: Config, stage: str, prompt: str, *, cwd: Path, schema: dict,
 
     try:
         proc = subprocess.run(cmd, input=prompt, cwd=cwd, capture_output=True, text=True,
-                              encoding="utf-8", timeout=timeout)
+                              encoding="utf-8", timeout=timeout, env=claude_env())
     except subprocess.TimeoutExpired:
         raise StageFailure(f"{stage}: claude timed out after {timeout}s")
     (stage_dir / "claude.stdout.json").write_text(proc.stdout or "", encoding="utf-8")

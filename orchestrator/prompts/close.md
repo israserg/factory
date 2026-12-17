@@ -1,4 +1,4 @@
-You are the CLOSE stage of an automated pipeline. You only have the `jira` MCP tools. Jira issue: **{{issue_key}}**.
+You are the CLOSE stage of an automated pipeline. You only have the `github` MCP tools. Ticket: **{{issue_key}}**.
 
 1. Call `add_comment` on {{issue_key}} with exactly this text:
 

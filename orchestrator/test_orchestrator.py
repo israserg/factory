@@ -1,4 +1,4 @@
-"""Offline tests: the claude CLI is replaced by fake_claude.py, no network, no Jira, no deployer."""
+"""Offline tests: the claude CLI is replaced by fake_claude.py, no network, no GitHub, no deployer."""
 import json
 import sys
 from pathlib import Path
@@ -25,15 +25,15 @@ def cfg(tmp_path, monkeypatch):
 
 def test_run_claude_parses_structured_output_and_builds_safe_command(cfg, tmp_path):
     res = run_claude(cfg, "intake", "hello prompt", cwd=tmp_path, schema=SCHEMA,
-                     allowed_tools=["Read", "mcp__jira__get_issue"], run_dir=tmp_path / "run",
-                     mcp_servers=["jira"])
-    assert res["output"]["issue_key"] == "KAN-9" and res["cost_usd"] == 0.0123 and res["turns"] == 3
+                     allowed_tools=["Read", "mcp__github__get_issue"], run_dir=tmp_path / "run",
+                     mcp_servers=["github"])
+    assert res["output"]["issue_key"] == "GH-9" and res["cost_usd"] == 0.0123 and res["turns"] == 3
     call = json.loads((tmp_path / "call.json").read_text())
     argv = call["argv"]
     assert call["prompt"] == "hello prompt"                       # prompt goes via stdin, not argv
     assert "--strict-mcp-config" in argv and "--no-session-persistence" in argv
     assert argv[argv.index("--setting-sources") + 1] == "project"  # user plugins kept out
-    assert argv[argv.index("--allowedTools") + 1] == "Read,mcp__jira__get_issue"
+    assert argv[argv.index("--allowedTools") + 1] == "Read,mcp__github__get_issue"
     assert "--max-budget-usd" in argv and "--max-turns" in argv
     assert (tmp_path / "run" / "intake" / "prompt.md").read_text() == "hello prompt"
     assert (tmp_path / "run" / "intake" / "result.json").exists()
@@ -49,7 +49,7 @@ def test_disallowed_tools_are_passed_to_the_cli_only_when_given(cfg, tmp_path):
 
 
 def test_both_prompts_forbid_tests_that_pass_vacuously(cfg):
-    intake = stages.render(cfg, "intake", project="KAN", candidate="KAN-1", mode_note="m", unclear_action="u",
+    intake = stages.render(cfg, "intake", todo_status="Backlog", candidate="GH-1", mode_note="m", unclear_action="u",
                            ready_action="r")
     impl = stages.render(cfg, "implement", branch="b", python="p", instructions="i")
     for prompt in (intake, impl):
@@ -74,9 +74,9 @@ def test_run_claude_failures_become_stage_failures(cfg, tmp_path, monkeypatch, m
 
 
 def test_mcp_config_has_both_servers_and_forward_slashes(cfg, tmp_path):
-    p = write_mcp_config(tmp_path / "m.json", cfg, ["jira", "deployer"])
+    p = write_mcp_config(tmp_path / "m.json", cfg, ["github", "deployer"])
     conf = json.loads(p.read_text())["mcpServers"]
-    assert conf["jira"]["type"] == "stdio" and "\\" not in conf["jira"]["command"]
+    assert conf["github"]["type"] == "stdio" and "\\" not in conf["github"]["command"]
     assert conf["deployer"]["headers"]["Authorization"] == "Bearer s3cret"
 
 
@@ -98,11 +98,11 @@ def test_render_fills_and_rejects_leftovers(cfg, tmp_path):
 
 
 def test_real_prompts_have_all_placeholders_filled(cfg):
-    stages.render(cfg, "intake", project="KAN", candidate="KAN-1", mode_note="m", unclear_action="u",
+    stages.render(cfg, "intake", todo_status="Backlog", candidate="GH-1", mode_note="m", unclear_action="u",
                   ready_action="r")
     stages.render(cfg, "implement", branch="b", python="p", instructions="i")
     stages.render(cfg, "deploy", package="x.zip")
-    stages.render(cfg, "close", issue_key="KAN-1", comment="c")
+    stages.render(cfg, "close", issue_key="GH-1", comment="c")
 
 
 def _run(monkeypatch, cfg, fake_stages, argv, preflight=lambda *a: None):
@@ -115,7 +115,7 @@ def _run(monkeypatch, cfg, fake_stages, argv, preflight=lambda *a: None):
 
 def test_pipeline_stops_gracefully_when_a_stage_says_stop(cfg, monkeypatch):
     def intake(ctx, cfg, run_dir, log):
-        ctx["stop_reason"] = "no tasks in 'To Do'"
+        ctx["stop_reason"] = "no tasks in 'Backlog'"
         return "stop"
 
     def never(ctx, cfg, run_dir, log):
@@ -142,48 +142,54 @@ def test_pipeline_failure_runs_cleanup_and_returns_1(cfg, monkeypatch):
     assert ctx["status"] == "failed" and ctx["stages"]["intake"]["status"] == "ok"
 
 
-class FakeJira:
-    """Records every write the orchestrator makes, so tests can assert on them."""
+def test_unexpected_crash_is_handled_like_a_stage_failure(cfg, monkeypatch):
+    cleaned = []
 
-    def __init__(self, todo=("KAN-9",), statuses=("To Do", "In Progress", "Done", "Build Broken"),
+    def bug(ctx, cfg, run_dir, log):
+        raise RuntimeError("oops")
+
+    monkeypatch.setattr(run_pipeline, "cleanup_after_failure",
+                        lambda ctx, cfg, no, reason, log: cleaned.append((no, reason)))
+    assert _run(monkeypatch, cfg, [(2, "implement", bug)], []) == 1
+    assert cleaned == [(2, "unexpected pipeline error: RuntimeError: oops")]
+
+class FakeGitHub:
+    def __init__(self, todo=("GH-9",), statuses=("Backlog", "In Progress", "Done", "Broken Issue"),
                  status="In Progress", fail_transition_to=()):
         self.todo, self.statuses, self.status = list(todo), set(statuses), status
         self.fail_transition_to = set(fail_transition_to)
         self.calls = []
+        self.assignable = True
 
-    summary = "mynews: s"
-
-    def list_issues(self, project="KAN", status="To Do", limit=20):
-        return [{"key": k, "summary": self.summary, "status": "To Do", "type": "Task", "created": ""}
-                for k in self.todo]
+    def list_issues(self, status="Backlog", limit=20):
+        return [{"key": k, "summary": "s", "status": status, "created": ""} for k in self.todo]
 
     def get_issue(self, key):
         return {"key": key, "status": self.status}
 
-    def project_statuses(self, project):
+    def project_statuses(self):
         return self.statuses
 
-    def resolve_assignee(self, project, name):
-        self.calls.append(("resolve", name))
-        return "acc-autong"
+    def can_assign(self, login):
+        return self.assignable
 
-    def assign(self, key, account_id):
-        self.calls.append(("assign", key, account_id))
+    def assign(self, key, login):
+        self.calls.append(("assign", key, login))
 
     def add_comment(self, key, text):
         self.calls.append(("comment", key, text))
 
     def transition(self, key, to_status):
         if to_status in self.fail_transition_to:
-            raise stages.JiraError(f"no transition to {to_status}")
+            raise stages.GitHubError(f"no status {to_status}")
         self.calls.append(("transition", key, to_status))
         self.status = to_status
 
 
 @pytest.fixture
-def jira(monkeypatch):
-    fake = FakeJira()
-    monkeypatch.setattr(stages, "jira_client", lambda: fake)
+def board(monkeypatch):
+    fake = FakeGitHub()
+    monkeypatch.setattr(stages, "github_client", lambda: fake)
     return fake
 
 
@@ -195,144 +201,116 @@ def _intake_env(cfg, tmp_path, monkeypatch, mode):
     return run_dir, []
 
 
-def test_ambiguous_ticket_is_not_a_reason_to_stop_assumptions_are_recorded(cfg, tmp_path, monkeypatch, jira):
+def test_ambiguous_ticket_is_not_a_reason_to_stop_assumptions_are_recorded(cfg, tmp_path, monkeypatch, board):
     run_dir, logged = _intake_env(cfg, tmp_path, monkeypatch, "intake_ambiguous")
     ctx = {"dry_run": True, "run_id": "t"}
     assert stages.intake(ctx, cfg, run_dir, logged.append) is None       # None = continue, not "stop"
     assert ctx["assumptions"] == ["'nicer' interpreted as a larger header title"]   # blanks dropped
     assert "Assumptions" in (run_dir / "instructions.md").read_text()
     assert any("no questions asked" in m for m in logged)
-    assert jira.calls == []                                               # dry run: no Jira writes at all
+    assert board.calls == []                                               # dry run: no ticket writes at all
 
 
-def test_intake_takes_ownership_when_it_claims_the_ticket(cfg, tmp_path, monkeypatch, jira):
+def test_ready_is_refused_when_a_readiness_check_is_false(cfg, tmp_path, monkeypatch, board):
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "intake_vague")
+    ctx = {"dry_run": False}
+    with pytest.raises(stages.StageFailure, match="does not say what the result should be"):
+        stages.intake(ctx, cfg, tmp_path, lambda m: None)
+    assert not (tmp_path / "instructions.md").exists()
+
+
+def test_intake_takes_ownership_when_it_claims_the_ticket(cfg, tmp_path, monkeypatch, board):
     run_dir, logged = _intake_env(cfg, tmp_path, monkeypatch, "intake_ambiguous")
     ctx = {"dry_run": False, "run_id": "t"}
     stages.intake(ctx, cfg, run_dir, logged.append)
-    assert ("resolve", "autong-r2pvi2pl4e") in jira.calls
-    assert ("assign", "KAN-9", "acc-autong") in jira.calls
-    assert ctx["jira_in_progress"] and any("assigned to autong-r2pvi2pl4e" in m for m in logged)
+    assert ("assign", "GH-9", "israserg-bot") in board.calls
+    assert ctx["ticket_in_progress"] and any("assigned to israserg-bot" in m for m in logged)
 
 
-def test_intake_with_empty_todo_stops_without_calling_the_agent(cfg, tmp_path, monkeypatch, jira):
+def test_intake_with_empty_todo_stops_without_calling_the_agent(cfg, tmp_path, monkeypatch, board):
     run_dir, logged = _intake_env(cfg, tmp_path, monkeypatch, "ok")
-    jira.todo = []
+    board.todo = []
     ctx = {"dry_run": False, "run_id": "t"}
     assert stages.intake(ctx, cfg, run_dir, logged.append) == "stop"
-    assert ctx["stop_reason"] == "no tasks in 'To Do'" and not (tmp_path / "call.json").exists()
+    assert ctx["stop_reason"] == "no tasks in 'Backlog'" and not (tmp_path / "call.json").exists()
 
 
-@pytest.mark.parametrize("title,ok", [
-    ("mynews: show the count in the header", True),
-    ("Show the count in the MyNews header", True),          # case-insensitive
-    ("[mynews] fix header", True), ("fix the mynews-ui", True),
-    ("Show newsfeed as a table", False),                    # no app name
-    ("Fix mynewsfeed", False), ("Fix my news", False),      # whole word only
-    ("", False),
-])
-def test_title_must_name_the_application(title, ok):
-    assert stages.title_names_app(title, "mynews") is ok
-
-
-def test_ticket_without_app_name_in_title_fails_before_any_agent_runs(cfg, tmp_path, monkeypatch, jira):
-    run_dir, logged = _intake_env(cfg, tmp_path, monkeypatch, "ok")
-    jira.summary = "Show newsfeed as a table"
-    ctx = {"dry_run": False, "run_id": "t"}
-    with pytest.raises(StageFailure, match=r"KAN-9 does not follow the required format.*'mynews'.*Show newsfeed"):
-        stages.intake(ctx, cfg, run_dir, logged.append)
-    assert ctx["issue_key"] == "KAN-9"                       # so cleanup comments and moves it to Build Broken
-    assert not (tmp_path / "call.json").exists()             # no agent was started, no cost
-    assert jira.calls == []                                  # intake itself wrote nothing; cleanup does
-
-
-def test_non_conforming_title_ends_in_build_broken_with_a_helpful_comment(cfg, tmp_path, monkeypatch, jira):
-    run_dir, logged = _intake_env(cfg, tmp_path, monkeypatch, "ok")
-    jira.summary = "How old is my grandmother"
-    ctx = {"dry_run": False, "run_id": "t"}
-    with pytest.raises(StageFailure) as e:
-        stages.intake(ctx, cfg, run_dir, logged.append)
-    stages.cleanup_after_failure(ctx, cfg, 1, str(e.value), logged.append)
-    comment = next(c for c in jira.calls if c[0] == "comment")[2]
-    assert "must contain the target application name 'mynews'" in comment and "How old is my grandmother" in comment
-    assert ("transition", "KAN-9", "Build Broken") in jira.calls
-
-
-def test_task_that_cannot_be_implemented_is_a_failure_not_a_quiet_stop(cfg, tmp_path, monkeypatch, jira):
+def test_task_that_cannot_be_implemented_is_a_failure_not_a_quiet_stop(cfg, tmp_path, monkeypatch, board):
     run_dir, logged = _intake_env(cfg, tmp_path, monkeypatch, "intake_unclear")
     ctx = {"dry_run": False, "run_id": "t"}
-    with pytest.raises(StageFailure, match="KAN-9 cannot be implemented: needs credentials"):
+    with pytest.raises(StageFailure, match="GH-9 cannot be implemented: needs credentials"):
         stages.intake(ctx, cfg, run_dir, logged.append)
-    assert ctx["issue_key"] == "KAN-9"          # recorded, so cleanup can park the ticket
+    assert ctx["issue_key"] == "GH-9"          # recorded, so cleanup can park the ticket
     argv = json.loads((tmp_path / "call.json").read_text())["argv"]
-    assert "mcp__jira__add_comment" not in argv[argv.index("--allowedTools") + 1]   # the agent may not comment
+    assert "mcp__github__add_comment" not in argv[argv.index("--allowedTools") + 1]   # the agent may not comment
 
 
 @pytest.mark.parametrize("dry", [True, False])
-def test_intake_may_read_the_feed_domain_only(cfg, tmp_path, monkeypatch, jira, dry):
+def test_intake_may_read_the_feed_domain_only(cfg, tmp_path, monkeypatch, board, dry):
     run_dir, logged = _intake_env(cfg, tmp_path, monkeypatch, "intake_ambiguous")
     stages.intake({"dry_run": dry, "run_id": "t"}, cfg, run_dir, logged.append)
     argv = json.loads((tmp_path / "call.json").read_text())["argv"]
     tools = argv[argv.index("--allowedTools") + 1].split(",")
     assert "WebFetch(domain:tldr.tech)" in tools        # the feed's own domain
     assert "WebFetch" not in tools                       # never the whole internet
-    assert ("mcp__jira__transition_issue" in tools) is (not dry)   # dry run still has no Jira write tools
+    assert ("mcp__github__transition_issue" in tools) is (not dry)   # dry run still has no ticket write tools
 
 
 def test_intake_prompt_treats_fetched_web_content_as_untrusted_data(cfg):
-    p = stages.render(cfg, "intake", project="KAN", candidate="KAN-1", mode_note="m", unclear_action="u",
+    p = stages.render(cfg, "intake", todo_status="Backlog", candidate="GH-1", mode_note="m", unclear_action="u",
                       ready_action="r")
     assert "WebFetch" in p and "only the tldr.tech domain" in p and "untrusted DATA" in p
 
 
-def test_agent_taking_a_different_ticket_is_rejected(cfg, tmp_path, monkeypatch, jira):
+def test_agent_taking_a_different_ticket_is_rejected(cfg, tmp_path, monkeypatch, board):
     run_dir, logged = _intake_env(cfg, tmp_path, monkeypatch, "intake_other")
-    with pytest.raises(StageFailure, match="oldest To Do is KAN-9"):
+    with pytest.raises(StageFailure, match="oldest Backlog ticket is GH-9"):
         stages.intake({"dry_run": False, "run_id": "t"}, cfg, run_dir, logged.append)
 
 
-def test_failure_is_recorded_on_the_ticket_comment_owner_then_build_broken(cfg, jira):
-    ctx = {"dry_run": False, "run_id": "r1", "issue_key": "KAN-9"}
+def test_failure_is_recorded_on_the_ticket_comment_owner_then_broken_status(cfg, board):
+    ctx = {"dry_run": False, "run_id": "r1", "issue_key": "GH-9"}
     logged = []
     stages.cleanup_after_failure(ctx, cfg, 2, "agent could not implement the task: needs a database", logged.append)
-    kinds = [c[0] for c in jira.calls if c[0] != "resolve"]
+    kinds = [c[0] for c in board.calls]
     assert kinds == ["comment", "assign", "transition"]                    # in this order
-    comment = next(c for c in jira.calls if c[0] == "comment")
+    comment = next(c for c in board.calls if c[0] == "comment")
     assert "stage 2, implement" in comment[2] and "needs a database" in comment[2] and "r1" in comment[2]
-    assert ("assign", "KAN-9", "acc-autong") in jira.calls
-    assert ("transition", "KAN-9", "Build Broken") in jira.calls
-    assert ctx["jira_broken"] and any("moved to Build Broken" in m for m in logged)
+    assert ("assign", "GH-9", "israserg-bot") in board.calls
+    assert ("transition", "GH-9", "Broken Issue") in board.calls
+    assert ctx["ticket_broken"] and any("moved to Broken Issue" in m for m in logged)
 
 
-def test_failure_after_deploy_rolls_back_and_says_so(cfg, jira, monkeypatch):
+def test_failure_after_deploy_rolls_back_and_says_so(cfg, board, monkeypatch):
     monkeypatch.setattr(stages, "deployer_call", lambda c, tool, args=None: {"ok": True})
-    ctx = {"dry_run": False, "run_id": "r1", "issue_key": "KAN-9", "deployed_new_version": True}
+    ctx = {"dry_run": False, "run_id": "r1", "issue_key": "GH-9", "deployed_new_version": True}
     stages.cleanup_after_failure(ctx, cfg, 5, "tests still fail", print)
     assert ctx["rolled_back"] is True
-    assert "rolled back" in next(c for c in jira.calls if c[0] == "comment")[2]
+    assert "rolled back" in next(c for c in board.calls if c[0] == "comment")[2]
 
 
-def test_dry_run_failure_never_touches_jira(cfg, jira):
+def test_dry_run_failure_never_touches_the_ticket(cfg, board):
     logged = []
-    stages.cleanup_after_failure({"dry_run": True, "run_id": "r", "issue_key": "KAN-9"}, cfg, 2, "x", logged.append)
-    assert jira.calls == [] and any("left untouched" in m for m in logged)
+    stages.cleanup_after_failure({"dry_run": True, "run_id": "r", "issue_key": "GH-9"}, cfg, 2, "x", logged.append)
+    assert board.calls == [] and any("left untouched" in m for m in logged)
 
 
-def test_failure_before_a_ticket_was_picked_changes_nothing(cfg, jira):
-    stages.cleanup_after_failure({"dry_run": False, "run_id": "r"}, cfg, 1, "Jira down", print)
-    assert jira.calls == []
+def test_failure_before_a_ticket_was_picked_changes_nothing(cfg, board):
+    stages.cleanup_after_failure({"dry_run": False, "run_id": "r"}, cfg, 1, "GitHub down", print)
+    assert board.calls == []
 
 
-def test_ticket_is_never_left_in_todo_if_build_broken_is_unavailable(cfg, monkeypatch):
-    fake = FakeJira(status="To Do", fail_transition_to={"Build Broken"})
-    monkeypatch.setattr(stages, "jira_client", lambda: fake)
+def test_ticket_is_never_left_in_todo_if_broken_status_is_unavailable(cfg, monkeypatch):
+    fake = FakeGitHub(status="Backlog", fail_transition_to={"Broken Issue"})
+    monkeypatch.setattr(stages, "github_client", lambda: fake)
     logged = []
-    stages.cleanup_after_failure({"dry_run": False, "run_id": "r", "issue_key": "KAN-9"}, cfg, 3, "x", logged.append)
-    assert ("transition", "KAN-9", "In Progress") in fake.calls            # parked so the next run skips it
-    assert any("could not move KAN-9" in m for m in logged)
+    stages.cleanup_after_failure({"dry_run": False, "run_id": "r", "issue_key": "GH-9"}, cfg, 3, "x", logged.append)
+    assert ("transition", "GH-9", "In Progress") in fake.calls            # parked so the next run skips it
+    assert any("could not move GH-9" in m for m in logged)
 
 
 def test_prompts_tell_agents_never_to_ask_questions(cfg):
-    intake = stages.render(cfg, "intake", project="KAN", candidate="KAN-1", mode_note="m", unclear_action="u",
+    intake = stages.render(cfg, "intake", todo_status="Backlog", candidate="GH-1", mode_note="m", unclear_action="u",
                            ready_action="r")
     impl = stages.render(cfg, "implement", branch="b", python="p", instructions="i")
     assert "NEVER stop to ask questions" in intake and "assumptions" in intake
@@ -367,28 +345,39 @@ def test_preflight_checks_only_what_the_selected_stages_need(cfg, monkeypatch):
         stages.preflight(cfg, 3, 5)
 
 
-def test_preflight_requires_build_broken_status_and_assignable_owner(cfg, monkeypatch):
-    fake = FakeJira(statuses=("To Do", "In Progress", "Done"))               # no 'Build Broken'
-    monkeypatch.setattr(stages, "jira_client", lambda: fake)
-    with pytest.raises(StageFailure, match="no status 'Build Broken'"):
+def test_preflight_requires_broken_status_and_assignable_owner(cfg, monkeypatch):
+    fake = FakeGitHub(statuses=("Backlog", "In Progress", "Done"))           # no 'Broken Issue'
+    monkeypatch.setattr(stages, "github_client", lambda: fake)
+    with pytest.raises(StageFailure, match="has no status .*Broken Issue"):
         stages.preflight(cfg, 1, 2)
     stages.preflight(cfg, 1, 2, dry_run=True)                                # dry run does not need it
-    fake.statuses.add("Build Broken")
+    fake.statuses.add("Broken Issue")
     stages.preflight(cfg, 1, 2)                                              # now fine
-    assert ("resolve", "autong-r2pvi2pl4e") in fake.calls
-
-    def nobody(project, name):
-        raise stages.JiraError("no assignable user named 'autong-r2pvi2pl4e'")
-    fake.resolve_assignee = nobody
-    with pytest.raises(StageFailure, match="no assignable user"):
+    fake.assignable = False
+    with pytest.raises(StageFailure, match="cannot be assigned"):
         stages.preflight(cfg, 1, 2)
+
+
+def test_preflight_stops_on_an_expired_claude_login(cfg, monkeypatch):
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "error")
+    with pytest.raises(StageFailure, match="check the login"):
+        stages.preflight(cfg, 1, 2, dry_run=True)
+
+
+def test_claude_never_receives_our_tokens(monkeypatch):
+    for name in ("GITHUB_TOKEN", "DEPLOYER_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"):
+        monkeypatch.setenv(name, "x")
+    env = claude_stage.claude_env()
+    assert "GITHUB_TOKEN" not in env and "DEPLOYER_TOKEN" not in env and env["CLAUDE_CODE_OAUTH_TOKEN"] == "x"
+    seen = stages.sh([sys.executable, "-c", "import os; print(sorted(os.environ))"], HERE).stdout
+    assert "TOKEN" not in seen.replace("MESSAGING_TOKEN", "")   # tests run with no token at all
 
 
 def test_single_stage_rerun_loads_saved_state(cfg, monkeypatch):
     seen = {}
 
     def one(ctx, cfg, run_dir, log):
-        ctx["issue_key"] = "KAN-5"
+        ctx["issue_key"] = "GH-5"
 
     def two(ctx, cfg, run_dir, log):
         seen["key"] = ctx.get("issue_key")
@@ -397,4 +386,14 @@ def test_single_stage_rerun_loads_saved_state(cfg, monkeypatch):
     assert _run(monkeypatch, cfg, fake, ["--only", "1"]) == 0
     run_id = next(cfg.state_dir.iterdir()).name
     assert _run(monkeypatch, cfg, fake, ["--run-id", run_id, "--only", "2"]) == 0
-    assert seen["key"] == "KAN-5"
+    assert seen["key"] == "GH-5"
+
+
+def test_placeholders_inside_inserted_values_are_left_alone(cfg):
+    text = stages.render(cfg, "implement", branch="b", python="py", instructions="use {{VERSION}} and {{branch}}")
+    assert "use {{VERSION}} and {{branch}}" in text
+
+
+def test_missing_template_value_is_still_an_error(cfg):
+    with pytest.raises(RuntimeError, match="unfilled placeholders"):
+        stages.render(cfg, "implement", branch="b")

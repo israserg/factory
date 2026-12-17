@@ -34,13 +34,13 @@ APP_URL = os.environ.get("MYNEWS_URL", "http://127.0.0.1:8000")
 DEPLOYER_URL = os.environ.get("DEPLOYER_URL", "http://127.0.0.1:8765/mcp")
 
 STEP_TEXT = {
-    "intake": "Picking the ticket from Jira and analysing it",
+    "intake": "Picking the ticket from GitHub and analysing it",
     "implement": "Implementing the change and writing tests",
     "test_before": "Running tests against the current app (they should fail)",
     "deploy": "Deploying the new version",
     "test_after": "Running the tests again against the new version",
     "commit": "Committing the change and pushing to git",
-    "close": "Updating Jira: adding a comment and moving the ticket to Done",
+    "close": "Updating GitHub: adding a comment and moving the ticket to Done",
 }
 STEP_ORDER = list(STEP_TEXT)
 LINE_RE = re.compile(r"^\[(\d\d:\d\d:\d\d)\] (.*)$")
@@ -57,9 +57,9 @@ def translate(raw: str) -> dict:
     elif msg.startswith("run "):
         level, text = "dim", "Run started: " + msg
     elif msg.startswith("preflight:"):
-        level, text = "ok", "Checks passed: deployer, mynews and Jira are ready"
-    elif "Build Broken" in msg and ": commented and moved to" in msg:
-        level, text = "error", f"Ticket {msg.split(':')[0]} was commented and moved to Build Broken"
+        level, text = "ok", "Checks passed: deployer, mynews, Claude and GitHub are ready"
+    elif "Broken Issue" in msg and ": commented and moved to" in msg:
+        level, text = "error", f"Ticket {msg.split(':')[0]} was commented and moved to Broken Issue"
     elif " is In Progress and assigned to " in msg:
         level, text = "ok", msg.replace(" is In Progress and assigned to ", " is In Progress, owner: ")
     elif msg.startswith("FAILED"):
@@ -80,7 +80,7 @@ def translate(raw: str) -> dict:
     elif msg.startswith("committed") or msg.startswith("pushed"):
         level = "ok"
     elif msg.endswith("is Done"):
-        level, text = "ok", f"Ticket {msg.split()[0]} is Done in Jira"
+        level, text = "ok", f"Ticket {msg.split()[0]} is Done on GitHub"
     elif msg.startswith("warning:"):
         level = "warn"
     elif msg.startswith("result:"):
@@ -150,7 +150,7 @@ class Runner:
             self.lines, self.status, self.final_word = [], "running", None
             self.progress = fresh_progress()
             self._mark("prep", "running")
-            self._add("dim", "Starting the pipeline" + (" (dry run: no Jira changes, no push)" if dry_run else ""))
+            self._add("dim", "Starting the pipeline" + (" (dry run: no ticket changes, no push)" if dry_run else ""))
             self.proc = subprocess.Popen(
                 self.command(dry_run), cwd=self.cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                 stdin=subprocess.DEVNULL, text=True, encoding="utf-8", errors="replace", bufsize=1,

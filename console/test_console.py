@@ -32,18 +32,18 @@ def wait_finished(c, timeout=15):
 def test_translate_gives_friendly_messages():
     t = console.translate
     assert t("[12:00:00] --- stage 1: intake") == {
-        "ts": "12:00:00", "level": "step", "text": "[1/7] Picking the ticket from Jira and analysing it…"}
+        "ts": "12:00:00", "level": "step", "text": "[1/7] Picking the ticket from GitHub and analysing it…"}
     assert t("[12:00:01] --- stage 3: test_before")["text"].startswith("[3/7] Running tests against the current app")
-    assert t("[12:00:02] task KAN-5: Show count")["text"] == "Picked ticket KAN-5: Show count"
+    assert t("[12:00:02] task GH-5: Show count")["text"] == "Picked ticket GH-5: Show count"
     assert "2 failed (expected), 4 passed" in t("[12:00:03] tests before: exit 1, 2 failed, 4 passed")["text"]
     bad = t("[12:00:04] tests after: exit 1, 1 failed, 5 passed")
     assert bad["level"] == "error"
     assert t("[12:00:05] FAILED at stage 5 (x): boom")["level"] == "error"
     assert t("plain traceback line")["level"] == "info"   # lines without a timestamp pass through
-    broken = t("[12:00:06] KAN-8: commented and moved to Build Broken")
-    assert broken["level"] == "error" and "KAN-8" in broken["text"] and "Build Broken" in broken["text"]
-    own = t("[12:00:07] KAN-8 is In Progress and assigned to autong-r2pvi2pl4e")
-    assert own["level"] == "ok" and "owner: autong-r2pvi2pl4e" in own["text"]
+    broken = t("[12:00:06] GH-8: commented and moved to Broken Issue")
+    assert broken["level"] == "error" and "GH-8" in broken["text"] and "Broken Issue" in broken["text"]
+    own = t("[12:00:07] GH-8 is In Progress and assigned to israserg-bot")
+    assert own["level"] == "ok" and "owner: israserg-bot" in own["text"]
 
 
 def test_full_run_streams_friendly_log_and_ends_done(tmp_path):
@@ -53,8 +53,8 @@ def test_full_run_streams_friendly_log_and_ends_done(tmp_path):
     assert s["status"] == "done"
     texts = [l["text"] for l in s["lines"]]
     assert any(t.startswith("[1/7] Picking the ticket") for t in texts)
-    assert any(t.startswith("[7/7] Updating Jira") for t in texts)
-    assert "Picked ticket KAN-7: Do the thing" in texts
+    assert any(t.startswith("[7/7] Updating GitHub") for t in texts)
+    assert "Picked ticket GH-7: Do the thing" in texts
     assert texts[-1] == "Finished successfully."
 
 
