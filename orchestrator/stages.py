@@ -90,6 +90,26 @@ def parse_pytest(output: str, exit_code: int) -> dict:
             "failed_files": sorted({f.replace("\\", "/") for f, _ in failed})}
 
 
+def collect_test_ids(cfg: Config, tests_dir: Path) -> set[str]:
+    """Every test id pytest finds in a tests folder, without running anything."""
+    p = sh([cfg.python, "-m", "pytest", "--collect-only", "-q", "-p", "no:cacheprovider", "tests"],
+           tests_dir.parent, check=False, env={"BASE_URL": cfg.app_url})
+    ids = {line.strip() for line in (p.stdout or "").splitlines() if "::" in line}
+    if p.returncode not in (0, 5) or (p.returncode == 0 and not ids):
+        raise StageFailure(f"pytest could not collect the tests in {tests_dir}: {((p.stdout or '') + (p.stderr or ''))[-300:]}")
+    return ids
+
+
+def new_test_ids(cfg: Config, work: Path, base_head: str, scratch: Path) -> list[str]:
+    """Tests that exist now but not at the base commit (renamed or moved ones count as new)."""
+    base = scratch / "base_tests"
+    shutil.rmtree(base, ignore_errors=True)
+    base.mkdir(parents=True)
+    tar = subprocess.run(["git", "archive", base_head, "tests"], cwd=work, capture_output=True, check=True).stdout
+    subprocess.run(["tar", "-x", "-C", str(base)], input=tar, check=True)
+    return sorted(collect_test_ids(cfg, work / "tests") - collect_test_ids(cfg, base / "tests"))
+
+
 def run_tests(cfg: Config, ctx: dict, run_dir: Path, label: str) -> dict:
     p = sh([cfg.python, "-m", "pytest", "-q", "-rf", "--tb=line", "-p", "no:cacheprovider", "tests"],
            Path(ctx["work_dir"]), check=False, env={"BASE_URL": cfg.app_url})
@@ -296,6 +316,9 @@ def implement(ctx, cfg, run_dir, log):
     tests = sorted({t for t in touched if t.startswith("tests/") and t.endswith(".py") and (work / t).is_file()})
     if not tests:
         raise StageFailure("no test file was added or changed under tests/")
+    ctx["new_tests"] = new_test_ids(cfg, work, ctx["base_head"], run_dir)
+    if not ctx["new_tests"]:
+        raise StageFailure("the agent added no new test: changing existing tests does not prove the change")
     pkg = work / out["package"]
     if not pkg.is_file() or pkg.name != f"mynews-{version}.zip":
         raise StageFailure(f"package missing or wrong name: {pkg}")
@@ -325,6 +348,10 @@ def test_before(ctx, cfg, run_dir, log):
         raise StageFailure("tests PASS on the old app: they do not prove the change (expected failures)")
     if r["exit_code"] != 1:
         raise StageFailure(f"pytest exit code {r['exit_code']} (error, not a test failure); see test_before.txt")
+    passing = [t for t in ctx["new_tests"] if t not in r["failed_tests"]]
+    if passing:
+        raise StageFailure(f"{len(passing)} new test(s) PASS on the old app, so they do not prove the change: "
+                           f"{', '.join(passing[:5])}")
     outside = [f for f in r["failed_files"] if f not in ctx["test_files"]]
     if outside:
         raise StageFailure(f"existing tests fail on the old app ({outside}); the baseline is not clean")

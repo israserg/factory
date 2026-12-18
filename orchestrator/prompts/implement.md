@@ -6,7 +6,9 @@ Rules:
 - Keep the change minimal and in the style of the existing code. No new dependencies unless truly necessary (if you
   add one, put it in requirements.txt).
 - Add or update tests in `tests/` covering the change. They must be black-box HTTP tests that read the base URL from
-  the `BASE_URL` environment variable, like tests/test_api.py. They must FAIL against the old code and PASS against yours.
+  the `BASE_URL` environment variable, like tests/test_api.py. Every NEW test function you add must FAIL against the old code and PASS against yours: the pipeline runs each
+  new test on the old app and rejects the change if any of them passes. Do not add "nothing else broke" tests; put
+  those checks inside a test that fails on the old code, or leave them to the existing suite.
 - Bump `VERSION` exactly as the instructions say, but never hard-code the new version string in a test (it would
   break at the next release); assert the changed behavior instead.
 - A test must never pass vacuously. If it loops over items, rows or values, it must first assert that the data it is

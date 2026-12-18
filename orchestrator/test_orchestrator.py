@@ -493,3 +493,41 @@ def test_ticket_needing_protected_files_is_rejected_at_intake(cfg, tmp_path, mon
     with pytest.raises(StageFailure, match="protected files .*only a person"):
         stages.intake({"dry_run": False}, cfg, tmp_path, lambda m: None)
     assert not (tmp_path / "instructions.md").exists()
+
+
+# ---- every new test must fail on the old app
+def _git_repo_with_tests(tmp_path):
+    for cmd in (["init", "-q", "-b", "main"], ["config", "user.email", "t@t"], ["config", "user.name", "t"]):
+        subprocess.run(["git", *cmd], cwd=tmp_path, check=True)
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "test_old.py").write_text("def test_old():\n    assert True\n")
+    subprocess.run(["git", "add", "-A"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "base"], cwd=tmp_path, check=True)
+    return subprocess.run(["git", "rev-parse", "HEAD"], cwd=tmp_path, capture_output=True, text=True).stdout.strip()
+
+
+def test_new_tests_are_those_not_present_at_the_base_commit(cfg, tmp_path):
+    cfg.python = sys.executable
+    work, scratch = tmp_path / "w", tmp_path / "s"
+    work.mkdir()
+    head = _git_repo_with_tests(work)
+    (work / "tests" / "test_old.py").write_text("def test_old():\n    assert False  # edited, not new\n")
+    (work / "tests" / "test_new.py").write_text(
+        "import pytest\n\ndef test_a():\n    pass\n\n@pytest.mark.parametrize('x', [1, 2])\ndef test_b(x):\n    pass\n")
+    assert stages.new_test_ids(cfg, work, head, scratch) == [
+        "tests/test_new.py::test_a", "tests/test_new.py::test_b[1]", "tests/test_new.py::test_b[2]"]
+
+
+@pytest.mark.parametrize("failed, ok", [(["tests/t.py::test_a", "tests/t.py::test_b"], True),
+                                        (["tests/t.py::test_a"], False)])
+def test_test_before_requires_every_new_test_to_fail(cfg, tmp_path, monkeypatch, failed, ok):
+    monkeypatch.setattr(stages, "app_version", lambda cfg: "0.1.0")
+    monkeypatch.setattr(stages, "run_tests", lambda *a: {
+        "exit_code": 1, "passed": 3, "failed": len(failed), "failed_tests": failed,
+        "failed_files": ["tests/t.py"]})
+    ctx = {"new_tests": ["tests/t.py::test_a", "tests/t.py::test_b"], "test_files": ["tests/t.py"]}
+    if ok:
+        stages.test_before(ctx, cfg, tmp_path, lambda m: None)
+    else:
+        with pytest.raises(StageFailure, match="test_b"):
+            stages.test_before(ctx, cfg, tmp_path, lambda m: None)

@@ -6,7 +6,7 @@ Runs the "task to production" pipeline. The order of stages is plain code; the w
 |---|---|---|---|
 | 1 | intake | agent + GitHub MCP | take the oldest Backlog ticket, check it is clear enough to implement, move it to In Progress, assign the bot, write `instructions.md` |
 | 2 | implement | code, then agent (edit tools) | fresh clone of mynews, deploy that untouched `main` as the baseline, branch `task/KEY`, implement, add tests, bump VERSION, build the package |
-| 3 | test_before | code | run tests against the running OLD app; they must fail (only the new tests) |
+| 3 | test_before | code | run tests against the running OLD app; every new test must fail, and existing tests must not (changed ones may) |
 | 4 | deploy | agent + deployer MCP | `apply_patch`, then we verify `/version` ourselves |
 | 5 | test_after | code | same tests must pass; otherwise roll back the app |
 | 6 | commit | code | commit on the task branch, push it and open a pull request (`Closes #n`); `main` is not touched |
