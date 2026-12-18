@@ -40,4 +40,4 @@ Rules:
 
 Return the structured result: `outcome` (done | failed), `summary` (what you changed, 2-4 sentences, for a
 comment on the ticket), `version` (the new VERSION string), `package` (path of the zip, relative to this directory),
-`test_files` (list of test files you added or changed, relative paths like `tests/test_stats.py`).
+`test_files` (only the files under `tests/` that you added or changed, like `tests/test_stats.py`; do not list app code or VERSION).

@@ -291,9 +291,10 @@ def implement(ctx, cfg, run_dir, log):
     (run_dir / "test_offline.txt").write_text((offline.stdout or "") + (offline.stderr or ""), encoding="utf-8")
     if offline.returncode != 0:
         raise StageFailure("tests fail on the sample data CI uses (ci/sample); see test_offline.txt")
-    tests = [t.replace("\\", "/") for t in out["test_files"]]
-    if not tests or not all(t.startswith("tests/") and (work / t).is_file() for t in tests):
-        raise StageFailure(f"reported test files missing or outside tests/: {tests}")
+    # the test files are what git says changed under tests/, not what the agent lists
+    tests = sorted({t for t in touched if t.startswith("tests/") and t.endswith(".py") and (work / t).is_file()})
+    if not tests:
+        raise StageFailure("no test file was added or changed under tests/")
     pkg = work / out["package"]
     if not pkg.is_file() or pkg.name != f"mynews-{version}.zip":
         raise StageFailure(f"package missing or wrong name: {pkg}")
