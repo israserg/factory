@@ -500,6 +500,7 @@ def _git_repo_with_tests(tmp_path):
     for cmd in (["init", "-q", "-b", "main"], ["config", "user.email", "t@t"], ["config", "user.name", "t"]):
         subprocess.run(["git", *cmd], cwd=tmp_path, check=True)
     (tmp_path / "tests").mkdir()
+    (tmp_path / "pytest.ini").write_text("[pytest]\n")   # like mynews: the checkout has a root ini, the base copy of tests/ has none
     (tmp_path / "tests" / "test_old.py").write_text("def test_old():\n    assert True\n")
     subprocess.run(["git", "add", "-A"], cwd=tmp_path, check=True)
     subprocess.run(["git", "commit", "-q", "-m", "base"], cwd=tmp_path, check=True)
@@ -510,6 +511,7 @@ def test_new_tests_are_those_not_present_at_the_base_commit(cfg, tmp_path):
     cfg.python = sys.executable
     work, scratch = tmp_path / "w", tmp_path / "s"
     work.mkdir()
+    (tmp_path / "pytest.ini").write_text("[pytest]\n")   # like orchestrator/pytest.ini above the real run folder
     head = _git_repo_with_tests(work)
     (work / "tests" / "test_old.py").write_text("def test_old():\n    assert False  # edited, not new\n")
     (work / "tests" / "test_new.py").write_text(

@@ -92,7 +92,8 @@ def parse_pytest(output: str, exit_code: int) -> dict:
 
 def collect_test_ids(cfg: Config, tests_dir: Path) -> set[str]:
     """Every test id pytest finds in a tests folder, without running anything."""
-    p = sh([cfg.python, "-m", "pytest", "--collect-only", "-q", "-p", "no:cacheprovider", "tests"],
+    p = sh([cfg.python, "-m", "pytest", "--collect-only", "-q", "-p", "no:cacheprovider",
+           "--rootdir", ".", "-c", "/dev/null", "tests"],   # ids relative to the folder, whatever ini lies above it
            tests_dir.parent, check=False, env={"BASE_URL": cfg.app_url})
     ids = {line.strip() for line in (p.stdout or "").splitlines() if "::" in line}
     if p.returncode not in (0, 5) or (p.returncode == 0 and not ids):
