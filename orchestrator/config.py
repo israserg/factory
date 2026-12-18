@@ -59,6 +59,9 @@ class Config:
     review_status: str = "In Review"           # a pull request is open; a human merges it
     broken_status: str = "Broken Issue"        # where tickets go when they cannot be implemented
     feed_domain: str = "tldr.tech"             # the only web domain the intake agent may read (WebFetch)
+    # model per stage: analysis and coding need the stronger one, deploy/close are mechanical
+    models: dict = field(default_factory=lambda: {
+        "intake": "sonnet", "implement": "sonnet", "deploy": "haiku", "close": "haiku"})
     # per-stage safety limits: (max_turns, max_budget_usd, timeout_seconds)
     limits: dict = field(default_factory=lambda: {
         "intake": (20, 1.0, 600),

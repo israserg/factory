@@ -63,6 +63,7 @@ def run_claude(cfg: Config, stage: str, prompt: str, *, cwd: Path, schema: dict,
     (stage_dir / "prompt.md").write_text(prompt, encoding="utf-8")
 
     cmd = [*cfg.claude_cmd, "-p", "--output-format", "json",
+           "--model", cfg.models[limits_key or stage],
            "--json-schema", json.dumps(schema),
            "--no-session-persistence",
            "--setting-sources", "project",       # keep user-level plugins/hooks out of pipeline agents
