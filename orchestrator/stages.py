@@ -107,9 +107,10 @@ def sync_dev_checkout(cfg: Config, log) -> None:
     dev = cfg.mynews_repo
     if sh(["git", "rev-parse", "--abbrev-ref", "HEAD"], dev, check=False).stdout.strip() != "main" \
             or sh(["git", "status", "--porcelain"], dev, check=False).stdout.strip():
-        log(f"warning: {dev} is not a clean checkout of main; not updated")
-    elif sh(["git", "pull", "-q", "--ff-only"], dev, check=False).returncode != 0:
-        log(f"warning: could not update {dev} from origin")
+        raise StageFailure(f"{dev} must be a clean checkout of main (intake reads it and would plan against old code); "
+                           "switch it back to main, then run again. The ticket was not touched.")
+    if sh(["git", "pull", "-q", "--ff-only"], dev, check=False).returncode != 0:
+        raise StageFailure(f"could not fast-forward {dev} from origin; the ticket was not touched.")
 
 
 # ---------------------------------------------------------------- 1. intake
@@ -152,10 +153,10 @@ def intake(ctx, cfg, run_dir, log):
     if not todo:
         ctx["stop_reason"] = f"no tasks in '{cfg.todo_status}'"
         return "stop"
+    sync_dev_checkout(cfg, log)    # before the ticket is claimed: a stale checkout is not the ticket's fault
     candidate = todo[0]["key"]
     ctx["issue_key"] = candidate   # known from here on, so any later failure can be recorded on the ticket
     ctx["title"] = todo[0]["summary"]
-    sync_dev_checkout(cfg, log)
 
     if dry:
         mode = ("DRY RUN: you must NOT change anything on GitHub (no transition_issue, no add_comment; those tools are "

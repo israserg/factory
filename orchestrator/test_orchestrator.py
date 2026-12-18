@@ -198,7 +198,15 @@ class FakeGitHub:
 def board(monkeypatch):
     fake = FakeGitHub()
     monkeypatch.setattr(stages, "github_client", lambda: fake)
+    monkeypatch.setattr(stages, "sync_dev_checkout", lambda cfg, log: None)   # the tests' folder is no git repo
     return fake
+
+
+def test_dev_checkout_not_on_main_stops_the_run_before_the_ticket_is_claimed(cfg, tmp_path):
+    subprocess.run(["git", "init", "-q", "-b", "feature"], cwd=tmp_path, check=True)
+    cfg.mynews_repo = tmp_path
+    with pytest.raises(StageFailure, match="clean checkout of main"):
+        stages.sync_dev_checkout(cfg, lambda m: None)
 
 
 def _intake_env(cfg, tmp_path, monkeypatch, mode):
