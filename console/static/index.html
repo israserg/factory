@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Mynews app: task to production demo</title>
+  <title>Task to production demo</title>
   <style>
     :root { --bg:#f6f7f9; --fg:#1d2330; --dim:#8a93a5; --card:#fff; --line:#e3e6ec; --idle:#c3c8d2;
             --ok:#1a7f4b; --err:#c62828; --warn:#a15c00; --step:#0b57d0; --btn:#1a7f4b; --btnh:#146b3e; }
@@ -17,6 +17,11 @@
     @media (max-width: 1100px) { main { width: 100%; } }   /* small screens: use the full width */
     h1 { font-size: 1.1rem; margin: 0 0 18px; font-weight: 600; color: var(--dim); }
     h1 a, #history a { color: var(--step); }
+    .apps { display:inline-flex; margin-bottom:14px; border:1px solid var(--line); border-radius:10px; overflow:hidden; }
+    .apps button { font:inherit; font-weight:600; padding:6px 22px; border:0; cursor:pointer; color:var(--fg); background:var(--card); }
+    .apps button.on { background:var(--step); color:#fff; }
+    .apps button:disabled:not(.on) { opacity:.45; cursor:default; }
+    #log .rag { color:var(--step); font-weight:600; border-left:3px solid var(--step); padding-left:8px; }
     .services { display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-bottom: 18px; }
     .svc { font: inherit; font-size:.85rem; padding:5px 14px; border-radius:8px; cursor:pointer; color:var(--fg);
            background:var(--card); border:1px solid var(--line); }
@@ -85,10 +90,10 @@
 </head>
 <body>
 <main>
-  <h1><a href="http://127.0.0.1:8000/" target="_blank" rel="noopener">Mynews app</a>: task to production demo</h1>
+  <div class="apps" id="apps" role="group" aria-label="Application"></div>
+  <h1><a id="applink" target="_blank" rel="noopener"></a>: task to production demo</h1>
   <div class="services">
-    <button class="svc" id="svc-mynews" disabled>Mynews</button>
-    <button class="svc" id="svc-deployer" disabled>Deployer MCP</button>
+    <span id="svcbuttons" class="services" style="margin:0"></span>
     <span class="note">GitHub MCP: started by each agent stage, nothing to start or stop</span>
     <span id="svcmsg"></span>
   </div>
@@ -111,6 +116,16 @@
   const $ = (id) => document.getElementById(id);
   const logEl = $("log"), btn = $("run");
   let next = 0, gen = -1, timer = null;
+
+  // ---- which application -----------------------------------------------------
+  const APPS = {
+    mynews:     {title: "Mynews app", link: "http://127.0.0.1:8000/", services: {mynews: "Mynews", deployer: "Deployer MCP"}},
+    stockpulse: {title: "Stockpulse app", link: "http://127.0.0.1:8070/stockpulse/health",
+                 services: {stockpulse: "Stockpulse", deployer: "Deployer MCP", rag: "RAG service"}},
+  };
+  let saved = null;
+  try { saved = localStorage.getItem("app"); } catch (e) {}
+  let current = APPS[saved] ? saved : "mynews";
 
   // ---- pipeline row -------------------------------------------------------
   const BOXES = [
@@ -186,48 +201,60 @@
     clearTimeout(timer);
     let delay = 3000;
     try {
+      const asked = current;
       const r = await fetch(`/api/state?since=${next}&gen=${gen}`);
       const s = await r.json();
-      if (s.reset) { clearLog(); }
-      if (s.lines.length) addLines(s.lines);
-      next = s.next; gen = s.gen;
-      renderPipeline(s.progress);
-      setStatus(s.status);
-      if (s.status !== lastStatus) { lastStatus = s.status; refreshHistory(); }
+      if (asked !== current) return;                       // the switch was clicked meanwhile; it polls again
+      if (s.status === "running" && s.app !== current) { selectApp(s.app); return; }   // follow the run
+      const mine = s.app === current;                      // the other app's last run is not shown here
+      if (mine) {
+        if (s.reset) { clearLog(); }
+        if (s.lines.length) addLines(s.lines);
+        next = s.next; gen = s.gen;
+      }
+      renderPipeline(mine ? s.progress : idleProgress());
+      setStatus(mine ? s.status : "idle");
+      const changed = s.status !== lastStatus;
+      lastStatus = s.status;
+      markSwitch();
+      if (changed) refreshHistory();
       delay = s.status === "running" ? 700 : 3000;
     } catch (e) { $("statustext").textContent = "console server not reachable"; }
     timer = setTimeout(poll, delay);
   }
 
   // ---- one start/stop button per service -----------------------------------------
-  const SERVICES = {mynews: "Mynews", deployer: "Deployer MCP"};
   let env = null, busy = false, lastStatus = "";
 
   function renderServices() {
     if (!env) return;
-    for (const [key, name] of Object.entries(SERVICES)) {
+    for (const [key, name] of Object.entries(APPS[current].services)) {
       const b = $("svc-" + key), up = !!env[key];
-      const version = key === "mynews" && env.mynews ? " v" + env.mynews : "";
+      const version = key === current && env[current] ? " v" + env[current] : "";
       b.dataset.action = up ? "stop" : "start";
       b.textContent = (up ? "Stop " : "Start ") + name + version;
       b.className = "svc " + (up ? "up" : "down");
-      const needsDeployer = key === "mynews" && !up && !env.deployer;
+      const needsDeployer = key === current && !up && !env.deployer;
       b.disabled = busy || lastStatus === "running" || needsDeployer;
       b.title = needsDeployer ? "Start the deployer first" : "";
     }
   }
   async function refreshEnv() {
-    try { env = await (await fetch("/api/env")).json(); renderServices(); } catch (e) {}
+    const asked = current;
+    try {
+      const d = await (await fetch(`/api/env?app=${asked}`)).json();
+      if (asked === current) { env = d; renderServices(); }
+    } catch (e) {}
   }
   async function pollEnv() { await refreshEnv(); setTimeout(pollEnv, 5000); }
 
   async function toggleService(key, button) {
-    const action = button.dataset.action;
+    const action = button.dataset.action, app = current;
     busy = true; renderServices();
-    button.textContent = (action === "start" ? "Starting " : "Stopping ") + SERVICES[key] + "…";
+    button.textContent = (action === "start" ? "Starting " : "Stopping ") + APPS[app].services[key] + "…";
     $("svcmsg").textContent = ""; $("svcmsg").className = "";
     try {
-      const r = await fetch(`/api/${action}/${key}`, {method: "POST", headers: {"X-Console": "1"}});
+      const r = await fetch(`/api/${action}/${key}?app=${app}`, {method: "POST", headers: {"X-Console": "1"}});
       const d = await r.json();
       $("svcmsg").textContent = d.message || d.detail || "unexpected response";
       $("svcmsg").className = d.ok ? "ok" : "err";
@@ -237,7 +264,38 @@
     busy = false;
     await refreshEnv();
   }
-  for (const key of Object.keys(SERVICES)) $("svc-" + key).onclick = (ev) => toggleService(key, ev.currentTarget);
+
+  function idleProgress() { return Object.fromEntries(BOXES.map((b) => [b.k, {status: "pending", t0: null, t1: null}])); }
+  function markSwitch() {
+    for (const b of $("apps").children) {
+      b.className = b.dataset.app === current ? "on" : "";
+      b.disabled = lastStatus === "running";
+    }
+  }
+  function selectApp(name) {
+    current = name;
+    try { localStorage.setItem("app", name); } catch (e) {}
+    const info = APPS[name];
+    $("applink").textContent = info.title; $("applink").href = info.link;
+    env = null;
+    const holder = $("svcbuttons");
+    holder.replaceChildren(...Object.entries(info.services).map(([key, label]) => {
+      const b = document.createElement("button");
+      b.className = "svc"; b.id = "svc-" + key; b.textContent = label; b.disabled = true;
+      b.onclick = () => toggleService(key, b);
+      return b;
+    }));
+    $("svcmsg").textContent = ""; $("statustext").textContent = "";
+    logEl.innerHTML = '<div class="empty">The progress log will appear here.</div>';
+    next = 0; gen = -1;
+    renderPipeline(idleProgress()); setStatus("idle"); markSwitch();
+    poll(); refreshEnv(); refreshHistory();
+  }
+  for (const name of Object.keys(APPS)) {
+    const b = document.createElement("button");
+    b.dataset.app = name; b.textContent = name; b.onclick = () => selectApp(name);
+    $("apps").appendChild(b);
+  }
 
   // ---- run history ---------------------------------------------------------------
   // Ticket titles and messages are outside text: only ever set them with textContent.
@@ -246,7 +304,9 @@
   }
   async function refreshHistory() {
     try {
-      const runs = await (await fetch("/api/history")).json();
+      const asked = current;
+      const runs = await (await fetch(`/api/history?app=${asked}`)).json();
+      if (asked !== current) return;
       const box = $("history");
       if (!runs.length) { box.innerHTML = '<div class="empty">No runs recorded yet.</div>'; return; }
       const table = document.createElement("table");
@@ -262,7 +322,7 @@
         const n = /^GH-(\d+)$/.exec(r.ticket || "");
         if (n) {
           const a = document.createElement("a");
-          a.href = "https://github.com/israserg/mynews/issues/" + n[1]; a.target = "_blank"; a.rel = "noopener";
+          a.href = "https://github.com/israserg/" + asked + "/issues/" + n[1]; a.target = "_blank"; a.rel = "noopener";
           a.textContent = r.ticket; ticket.append(a, " " + (r.title || ""));
         } else ticket.textContent = r.ticket || "-";
         const word = {done: "done", failed: "failed", stopped: "nothing to do"}[r.status] || r.status;
@@ -288,14 +348,13 @@
     const r = await fetch("/api/run", {
       method: "POST",
       headers: {"Content-Type": "application/json", "X-Console": "1"},
-      body: JSON.stringify({dry_run: $("dry").checked}),
+      body: JSON.stringify({dry_run: $("dry").checked, app: current}),
     });
     $("statustext").textContent = r.status === 409 ? "a run is already in progress" : "";
     poll();
   };
 
-  renderPipeline(Object.fromEntries(BOXES.map((b) => [b.k, {status: "pending", t0: null, t1: null}])));
-  poll(); pollEnv(); refreshHistory();
+  selectApp(current); pollEnv();
 </script>
 </body>
 </html>

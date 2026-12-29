@@ -46,7 +46,7 @@ def record_history(cfg: Config, ctx: dict, total_cost: float, log) -> None:
     failed = next((n for n, s in ctx["stages"].items() if s["status"] == "failed"), None)
     status = ctx.get("status", "partial")
     entry = {"finished": datetime.now().isoformat(timespec="seconds"), "run_id": ctx["run_id"], "status": status,
-             "dry_run": ctx["dry_run"], "ticket": ctx.get("issue_key"), "title": ctx.get("title"),
+             "app": ctx.get("app", "mynews"), "dry_run": ctx["dry_run"], "ticket": ctx.get("issue_key"), "title": ctx.get("title"),
              "failed_stage": failed or ("preflight" if status == "failed" else None),
              "message": str(ctx.get("error") or ctx.get("stop_reason") or "")[:300],
              "version": ctx.get("version"), "commit": ctx.get("commit"), "pr": ctx.get("pr_url"), "cost_usd": round(total_cost, 3)}

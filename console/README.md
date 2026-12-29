@@ -8,6 +8,7 @@ scripts/stop-console.sh
 .venv/bin/python console/app.py          # or in the foreground
 ```
 
+- **App switch** (`mynews` / `stockpulse`) at the top chooses what RUN works on (`--app`), which status buttons are shown (stockpulse adds **RAG service**), the app link and the run history. While a run is in progress the switch follows that run.
 - **RUN** clears the previous log and starts `orchestrator/run_pipeline.py` as a subprocess. Only one run at a time (a second click while running is rejected).
 - The log shows the pipeline's lines translated into plain messages (`[1/7] Picking the ticket from GitHub and analysing it…`, `[3/7] Running tests against the current app (they should fail)…`, ...). Finished runs end with a green/orange/red badge: done / nothing to do / failed.
 - **Pipeline row** between the RUN button and the log: connected boxes `Preparing` -> `Step 1 Pick ticket` ... `Step 7 Close ticket` -> `Finish`. Grey = not reached, **blinking green border with a live timer** = running now, solid green with a check and the step duration = done, red = failed (the boxes after it stay grey), orange = nothing to do. The Finish box turns solid green / red / orange. The state is derived by the console from the pipeline's own log lines (`/api/state` returns a `progress` object with a status and start/end time per box). The page is 75% of the window wide (full width below ~1100 px).

@@ -14,7 +14,7 @@ POST = {**HOST, "x-console": "1"}
 
 
 def make(tmp_path):
-    runner = console.Runner(lambda dry: [sys.executable, "-u", str(HERE / "fake_pipeline.py")]
+    runner = console.Runner(lambda dry, app: [sys.executable, "-u", str(HERE / "fake_pipeline.py"), "--app", app]
                             + (["--dry-run"] if dry else []), HERE)
     return runner, TestClient(console.create_app(runner), base_url="http://127.0.0.1:8800")
 
@@ -168,18 +168,50 @@ def test_history_is_newest_first_and_skips_broken_lines(tmp_path, monkeypatch):
 
 def test_stop_and_start_route_to_the_right_action(tmp_path, monkeypatch):
     called = []
-    for name in ("start_mynews", "start_deployer", "stop_mynews", "stop_deployer"):
+    for name in ("start_app", "start_deployer", "stop_app", "stop_deployer"):
         monkeypatch.setattr(console, name, lambda n=name: called.append(n) or {"ok": True, "message": n})
     _, c = make(tmp_path)
     for path in ("start/mynews", "start/deployer", "stop/mynews", "stop/deployer"):
         assert c.post("/api/" + path, headers=POST).status_code == 200
-    assert called == ["start_mynews", "start_deployer", "stop_mynews", "stop_deployer"]
+    assert called == ["start_app", "start_deployer", "stop_app", "stop_deployer"]
     assert c.post("/api/stop/github", headers=POST).status_code == 404
     assert c.post("/api/stop/mynews", headers=HOST).status_code == 403
 
 
 def test_services_cannot_be_stopped_during_a_run(tmp_path, monkeypatch):
-    monkeypatch.setattr(console, "stop_mynews", lambda: pytest.fail("must not be called"))
+    monkeypatch.setattr(console, "stop_app", lambda: pytest.fail("must not be called"))
     runner, c = make(tmp_path)
     runner.status = "running"
     assert c.post("/api/stop/mynews", headers=POST).status_code == 409
+
+
+def test_stockpulse_choice_reaches_the_pipeline_and_the_services(tmp_path, monkeypatch):
+    called = []
+    for name in ("start_app", "stop_deployer", "start_rag"):
+        monkeypatch.setattr(console, name, lambda *a, n=name: called.append((n, *a)) or {"ok": True, "message": n})
+    runner, c = make(tmp_path)
+    for path in ("start/stockpulse", "stop/deployer", "start/rag"):
+        assert c.post(f"/api/{path}?app=stockpulse", headers=POST).status_code == 200
+    assert called == [("start_app", "stockpulse"), ("stop_deployer", "stockpulse"), ("start_rag",)]
+    assert c.post("/api/start/rag", headers=POST).status_code == 404               # mynews has no RAG
+    assert c.post("/api/run", headers=POST, json={"app": "other"}).status_code == 404
+    assert runner.status == "idle"
+    c.post("/api/run", headers=POST, json={"app": "stockpulse"})
+    assert wait_finished(c)["app"] == "stockpulse"
+    assert console.pipeline_command(True, "stockpulse")[-3:] == ["--app", "stockpulse", "--dry-run"]
+
+
+def test_history_is_split_by_application(tmp_path, monkeypatch):
+    monkeypatch.setattr(console, "RUNTIME", tmp_path)
+    monkeypatch.setattr(console, "STATE", tmp_path / "state")
+    (tmp_path / "state" / "old").mkdir(parents=True)
+    (tmp_path / "state" / "old" / "run.json").write_text('{"app": "stockpulse"}')
+    (tmp_path / "history.jsonl").write_text('{"run_id": "older"}\n{"run_id": "old"}\n{"run_id": "new", "app": "stockpulse"}\n')
+    _, c = make(tmp_path)
+    ids = lambda q: [r["run_id"] for r in c.get("/api/history" + q, headers=HOST).json()]
+    assert ids("?app=stockpulse") == ["new", "old"] and ids("?app=mynews") == ["older"]
+
+
+def test_rag_line_is_highlighted():
+    line = console.translate("[12:00:00] RAG: 8 pieces of Odoo code: stock/models/stock_move.py")
+    assert line["level"] == "rag" and "8 pieces" in line["text"]
