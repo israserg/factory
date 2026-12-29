@@ -1,4 +1,5 @@
 """The stockpulse app and its deployer's package checks (no Docker, no network)."""
+import subprocess
 import sys
 import zipfile
 from pathlib import Path
@@ -7,6 +8,7 @@ import pytest
 
 import stages
 from apps import APPS
+from claude_stage import StageFailure
 from config import FACTORY, Config
 
 sys.path.insert(0, str(FACTORY / "mcp-deployer"))
@@ -70,3 +72,22 @@ def test_stockpulse_prompts_render_with_the_code_found(tmp_path):
                          ready_action="r", protected="x", code_context="FOUND {{not a placeholder}}")
     assert "FOUND {{not a placeholder}}" in text and "search_code" in text
     assert "scripts/test_local.py" in stages.render(cfg, "implement", branch="b", python="p", instructions="i")
+
+
+def test_unpushed_commits_on_main_stop_the_run(tmp_path):
+    def run(*args, cwd=tmp_path):
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args], cwd=cwd,
+                       check=True, capture_output=True)
+
+    dev = tmp_path / "dev"
+    run("init", "-q", "--bare", "-b", "main", "origin.git")
+    run("init", "-q", "-b", "main", "dev")
+    cfg = Config(app=STOCKPULSE, app_repo=dev)
+    run("commit", "-q", "--allow-empty", "-m", "one", cwd=dev)
+    stages.check_pushed(cfg)                                  # no origin: nothing to compare with
+    run("remote", "add", "origin", str(tmp_path / "origin.git"), cwd=dev)
+    run("push", "-q", "origin", "main", cwd=dev)
+    stages.check_pushed(cfg)
+    run("commit", "-q", "--allow-empty", "-m", "two", cwd=dev)
+    with pytest.raises(StageFailure, match="1 commit.*not on GitHub"):
+        stages.check_pushed(cfg)

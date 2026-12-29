@@ -517,9 +517,21 @@ def close(ctx, cfg, run_dir, log):
     log(f"{ctx['issue_key']} is In Review")
 
 
+def check_pushed(cfg: Config) -> None:
+    """Stage 2 clones from origin, so commits that exist only in the dev checkout would be missing from the run."""
+    # Compares with the last known origin/main (a push updates it): no network needed.
+    p = sh(["git", "rev-list", "--count", "origin/main..main"], cfg.app_repo, check=False)
+    ahead = p.stdout.strip()
+    if p.returncode == 0 and ahead != "0":   # no origin: the clone is made from the checkout itself
+        raise StageFailure(f"{cfg.app_repo} has {ahead} commit(s) on main that are not on GitHub, and the pipeline "
+                           f"clones from GitHub; run `git push` there, then run again. The ticket was not touched.")
+
+
 def preflight(cfg: Config, first: int, last: int, dry_run: bool = False) -> None:
     """Fail fast, before any ticket change or agent work, if something the selected stages need is missing."""
     stages = range(first, last + 1)
+    if 1 in stages or 2 in stages:
+        check_pushed(cfg)
     if cfg.app.uses_rag and 1 in stages:
         rag_search(cfg, "preflight", 1)   # before any ticket change
     needs_deployer = (3, 4, 5) if cfg.app.name == "mynews" else (2, 3, 4, 5)
