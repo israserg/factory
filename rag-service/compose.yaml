@@ -1,0 +1,12 @@
+name: rag-service
+services:
+  rag:
+    build: .
+    environment:
+      RAG_TOKEN: ${RAG_TOKEN:?set RAG_TOKEN in rag-service/.env}
+    ports: ["127.0.0.1:8766:8766"]
+    restart: unless-stopped
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8766/health')"]
+      interval: 5s
+      retries: 30

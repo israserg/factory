@@ -1,0 +1,4 @@
+mcp==2.4.1
+fastembed==0.10.0
+numpy==2.6.0
+uvicorn==0.58.0

@@ -36,13 +36,14 @@ class StageFailure(Exception):
 
 
 def write_mcp_config(path: Path, cfg: Config, servers: list[str]) -> Path:
-    """Generate an MCP config for the given servers ('github', 'deployer'). May contain a secret -> lives in state/."""
+    """Generate an MCP config for the given servers ('github', 'deployer', 'rag'). May contain a secret -> lives in state/."""
     conf: dict = {}
     if "github" in servers:          # the server reads its token from factory/.env itself
         conf["github"] = {
             "type": "stdio",
             "command": Path(cfg.factory / ".venv" / "bin" / "python").as_posix(),
             "args": [(cfg.factory / "github-mcp" / "server.py").as_posix()],
+            "env": {"GITHUB_REPO": cfg.app.name},
         }
     if "deployer" in servers:
         conf["deployer"] = {
@@ -50,6 +51,9 @@ def write_mcp_config(path: Path, cfg: Config, servers: list[str]) -> Path:
             "url": cfg.deployer_url,
             "headers": {"Authorization": f"Bearer {cfg.deployer_token}"},
         }
+    if "rag" in servers:
+        conf["rag"] = {"type": "http", "url": cfg.rag_url,
+                       "headers": {"Authorization": f"Bearer {cfg.rag_token}"}}
     path.write_text(json.dumps({"mcpServers": conf}, indent=2))
     return path
 

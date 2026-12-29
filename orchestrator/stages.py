@@ -53,17 +53,45 @@ def github_client() -> GitHub:
     return GitHub.from_env()
 
 
+def mcp_call(url: str, token: str, tool: str, arguments: dict, timeout: int) -> httpx.Response:
+    """One tool call to a stateless MCP server over HTTP."""
+    body = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": tool, "arguments": arguments}}
+    return httpx.post(url, json=body, timeout=timeout, headers={
+        "Authorization": f"Bearer {token}", "Accept": "application/json, text/event-stream"})
+
+
+def rag_search(cfg: Config, query: str, limit: int = 8) -> list[dict]:
+    """The Odoo code most relevant to `query`: [{path, line, text}]."""
+    try:
+        r = mcp_call(cfg.rag_url, cfg.rag_token, "search_code", {"query": query, "limit": limit}, 60)
+    except httpx.HTTPError as e:
+        raise StageFailure(f"RAG service unreachable at {cfg.rag_url}: {e} "
+                           "(start it with: docker compose up -d in factory/rag-service)")
+    if r.status_code != 200:
+        raise StageFailure(f"RAG service returned HTTP {r.status_code}")
+    res = r.json().get("result", {})
+    if res.get("isError"):
+        raise StageFailure(f"RAG search failed: {res.get('content')}")
+    return res["structuredContent"]["result"]
+
+
+def code_context(cfg: Config, issue: dict, run_dir: Path, log) -> str:
+    """Search with the ticket's text and keep what was found in the run folder."""
+    query = "\n".join([issue["summary"], issue.get("description", "")] + [c["text"] for c in issue.get("comments", [])])
+    hits = rag_search(cfg, query)
+    text = "\n\n".join(f"### {h['path']}:{h['line']}\n```\n{h['text'].rstrip()}\n```" for h in hits)
+    (run_dir / "rag.md").write_text(f"Query:\n\n{query}\n\n{text}\n", encoding="utf-8")
+    log(f"RAG: {len(hits)} pieces of Odoo code: {', '.join(h['path'] for h in hits[:4])}, ...")
+    return text
+
+
 def deployer_call(cfg: Config, tool: str, arguments: dict | None = None) -> dict:
     """Call a deployer MCP tool directly (JSON-RPC over HTTP; the server is stateless)."""
-    body = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
-            "params": {"name": tool, "arguments": arguments or {}}}
     try:
-        r = httpx.post(cfg.deployer_url, json=body, timeout=180, headers={
-            "Authorization": f"Bearer {cfg.deployer_token}",
-            "Accept": "application/json, text/event-stream"})
+        r = mcp_call(cfg.deployer_url, cfg.deployer_token, tool, arguments or {}, 900)
     except httpx.HTTPError as e:
         raise StageFailure(f"deployer unreachable at {cfg.deployer_url}: {e} "
-                           f"(start it with scripts/start-deployer.sh)")
+                           f"(start it with {cfg.app.deployer_start})")
     if r.status_code != 200:
         raise StageFailure(f"deployer returned HTTP {r.status_code}")
     res = r.json().get("result", {})
@@ -74,7 +102,7 @@ def deployer_call(cfg: Config, tool: str, arguments: dict | None = None) -> dict
 
 def app_version(cfg: Config) -> str | None:
     try:
-        return httpx.get(cfg.app_url + "/version", timeout=5).json().get("version")
+        return httpx.get(cfg.app_url + cfg.app.version_path, timeout=5).json().get("version")
     except Exception:
         return None
 
@@ -106,7 +134,8 @@ def new_test_ids(cfg: Config, work: Path, base_head: str, scratch: Path) -> list
     base = scratch / "base_tests"
     shutil.rmtree(base, ignore_errors=True)
     base.mkdir(parents=True)
-    tar = subprocess.run(["git", "archive", base_head, "tests"], cwd=work, capture_output=True, check=True).stdout
+    tar = subprocess.run(["git", "archive", base_head, *cfg.app.test_folders], cwd=work, capture_output=True,
+                         check=True).stdout
     subprocess.run(["tar", "-x", "-C", str(base)], input=tar, check=True)
     return sorted(collect_test_ids(cfg, work / "tests") - collect_test_ids(cfg, base / "tests"))
 
@@ -125,7 +154,7 @@ def instructions_text(ctx: dict, run_dir: Path) -> str:
 
 def sync_dev_checkout(cfg: Config, log) -> None:
     """Fast-forward the dev checkout (intake reads its code); pull requests are merged on GitHub."""
-    dev = cfg.mynews_repo
+    dev = cfg.app_repo
     if sh(["git", "rev-parse", "--abbrev-ref", "HEAD"], dev, check=False).stdout.strip() != "main" \
             or sh(["git", "status", "--porcelain"], dev, check=False).stdout.strip():
         raise StageFailure(f"{dev} must be a clean checkout of main (intake reads it and would plan against old code); "
@@ -135,14 +164,12 @@ def sync_dev_checkout(cfg: Config, log) -> None:
 
 
 # ---------------------------------------------------------------- 1. intake
-# The implementing agent may not change what checks its own work.
-PROTECTED = (".github/", "scripts/", "ci/offline_app.py")
 # All of these must be true, or the ticket is not implemented (checked here, not left to the agent's `outcome`).
 INTAKE_CHECKS = {
     "names_a_change": "the ticket does not say what to change",
     "expected_result_clear": "the ticket does not say what the result should be",
     "testable": "the result cannot be checked by an HTTP test against the running app",
-    "allowed_files": f"it needs changes to protected files ({', '.join(PROTECTED)}), which only a person may make",
+    "allowed_files": "it needs changes to protected files, which only a person may make",
 }
 INTAKE_SCHEMA = {
     "type": "object",
@@ -190,14 +217,26 @@ def intake(ctx, cfg, run_dir, log):
         unclear = "do NOT comment on the issue and do NOT change its status (the pipeline records the failure itself)"
         ready = "move the issue to 'In Progress' with `transition_issue`"
         tools = ["mcp__github__list_todo", "mcp__github__get_issue", "mcp__github__transition_issue"]
+    extra = {}
+    if cfg.app.uses_rag:
+        try:
+            issue = github_client().get_issue(candidate)
+        except GitHubError as e:
+            raise StageFailure(f"cannot read {candidate}: {e}")
+        extra["code_context"] = code_context(cfg, issue, run_dir, log)
     prompt = render(cfg, "intake", todo_status=cfg.todo_status, candidate=candidate, mode_note=mode,
                     unclear_action=unclear, ready_action=ready,
-                    protected=", ".join(f"`{p}`" for p in PROTECTED))
-    # Read-only web access, limited to the feed's own domain, so the agent can look at the real feed content
-    # instead of guessing (fetched pages are untrusted data; the prompt says so).
-    web = f"WebFetch(domain:{cfg.feed_domain})"
-    res = run_claude(cfg, "intake", prompt, cwd=cfg.mynews_repo, schema=INTAKE_SCHEMA,
-                     allowed_tools=tools + ["Read", "Glob", "Grep", web], run_dir=run_dir, mcp_servers=["github"])
+                    protected=", ".join(f"`{p}`" for p in cfg.app.protected), **extra)
+    servers = ["github"]
+    if cfg.app.uses_rag:
+        tools += ["mcp__rag__search_code", "mcp__rag__read_source"]
+        servers.append("rag")
+    else:
+        # Read-only web access, limited to the feed's own domain, so the agent can look at the real feed content
+        # instead of guessing (fetched pages are untrusted data; the prompt says so).
+        tools.append(f"WebFetch(domain:{cfg.feed_domain})")
+    res = run_claude(cfg, "intake", prompt, cwd=cfg.app_repo, schema=INTAKE_SCHEMA,
+                     allowed_tools=tools + ["Read", "Glob", "Grep"], run_dir=run_dir, mcp_servers=servers)
     ctx["_cost"] = res["cost_usd"]
     out = res["output"]
     if out["outcome"] == "no_tasks" or out["issue_key"] != candidate:
@@ -205,7 +244,9 @@ def intake(ctx, cfg, run_dir, log):
     ctx["title"] = out["title"]
     if out["outcome"] == "unclear":
         raise StageFailure(f"{candidate} cannot be implemented: {out['reason']}")
-    failed = [why for check, why in INTAKE_CHECKS.items() if out["checks"].get(check) is not True]
+    protected = f"it needs changes to protected files ({', '.join(cfg.app.protected)}), which only a person may make"
+    failed = [protected if check == "allowed_files" else why
+              for check, why in INTAKE_CHECKS.items() if out["checks"].get(check) is not True]
     understanding = out["understanding"].strip()
     if failed or not understanding:
         why = "; ".join(failed) or "the agent could not restate the task"
@@ -251,38 +292,42 @@ IMPLEMENT_SCHEMA = {
 
 
 def _clone_url(cfg: Config) -> str:
-    p = sh(["git", "remote", "get-url", "origin"], cfg.mynews_repo, check=False)
-    return p.stdout.strip() or str(cfg.mynews_repo)
+    p = sh(["git", "remote", "get-url", "origin"], cfg.app_repo, check=False)
+    return p.stdout.strip() or str(cfg.app_repo)
 
 
 def deploy_baseline(cfg: Config, work: Path, log) -> None:
     """Deploy the untouched clone of main, so the "old app" that stage 3 tests (and that a rollback returns to) is
     main, not whatever the last run left running (a rejected or later amended pull request)."""
-    sh([cfg.python, "scripts/package.py"], work)
-    version = (work / "VERSION").read_text().strip()
+    if cfg.app.name == "mynews":
+        sh([cfg.python, "scripts/package.py"], work)
+        built = work / "dist" / f"mynews-{cfg.app.version(work)}.zip"
+    else:
+        built = cfg.app.build_package(work)
+    version = cfg.app.version(work)
     cfg.package_dir.mkdir(parents=True, exist_ok=True)
-    package = cfg.package_dir / f"mynews-{version}.zip"
-    shutil.copy2(work / "dist" / package.name, package)
-    res = deployer_call(cfg, "apply_patch", {"package_path": package.as_posix()})
+    package = cfg.package_dir / built.name
+    shutil.copy2(built, package)
+    res = deployer_call(cfg, "apply_patch", {"package_path": package.as_posix(), **cfg.app.baseline_args})
     if not res.get("ok"):
         raise StageFailure(f"could not deploy main (v{version}) as the baseline: {res.get('error', res)}")
     log(f"baseline: deployed main (v{version}) before making the change")
 
 
 def implement(ctx, cfg, run_dir, log):
-    work = run_dir / "work" / "mynews"
+    work = run_dir / "work" / cfg.app.name
     if work.exists():
         shutil.rmtree(work, ignore_errors=True)
     work.parent.mkdir(parents=True, exist_ok=True)
     sh(["git", "clone", "-q", _clone_url(cfg), str(work)], run_dir)
     for key in ("user.name", "user.email"):
-        sh(["git", "config", key, git(cfg.mynews_repo, "config", key)], work)
+        sh(["git", "config", key, git(cfg.app_repo, "config", key)], work)
     branch = f"task/{ctx['issue_key']}"
     if git(work, "ls-remote", "--heads", "origin", branch):   # left over from an earlier attempt
         branch += f"-{ctx['run_id']}"
     git(work, "checkout", "-q", "-b", branch)
     ctx.update(work_dir=str(work), branch=branch,
-               base_version=(work / "VERSION").read_text().strip(), base_head=git(work, "rev-parse", "HEAD"))
+               base_version=cfg.app.version(work), base_head=git(work, "rev-parse", "HEAD"))
     deploy_baseline(cfg, work, log)
 
     py = Path(cfg.python).as_posix()
@@ -298,21 +343,21 @@ def implement(ctx, cfg, run_dir, log):
         raise StageFailure(f"agent could not implement the task: {out['summary']}")
 
     # --- independent verification of what the agent claims
-    version = (work / "VERSION").read_text().strip()
+    version = cfg.app.version(work)
     if version != out["version"] or version == ctx["base_version"]:
-        raise StageFailure(f"VERSION must be bumped (base {ctx['base_version']}, file {version}, reported {out['version']})")
+        raise StageFailure(f"the version must be bumped (base {ctx['base_version']}, file {version}, reported {out['version']})")
     if git(work, "rev-parse", "HEAD") != ctx["base_head"]:
         raise StageFailure("agent committed or moved HEAD; only the orchestrator may commit")
     touched = git(work, "diff", "--name-only", "--no-renames", "HEAD").splitlines() \
         + git(work, "ls-files", "--others", "--exclude-standard").splitlines()
-    forbidden = [f for f in touched if f.startswith(PROTECTED)]
+    forbidden = [f for f in touched if f.startswith(cfg.app.protected)]
     if forbidden:
         raise StageFailure(f"the agent changed protected files (CI and helper scripts): {forbidden}")
-    offline = sh([cfg.python, "scripts/test_local.py", "-q", "-p", "no:cacheprovider"], work, check=False,
-                 env={"MYNEWS_OFFLINE": "1"})
+    command, extra_env = cfg.app.offline_test(cfg.python, work)
+    offline = sh(command, work, check=False, env=extra_env)
     (run_dir / "test_offline.txt").write_text((offline.stdout or "") + (offline.stderr or ""), encoding="utf-8")
     if offline.returncode != 0:
-        raise StageFailure("tests fail on the sample data CI uses (ci/sample); see test_offline.txt")
+        raise StageFailure("the local test run failed; see test_offline.txt")
     # the test files are what git says changed under tests/, not what the agent lists
     tests = sorted({t for t in touched if t.startswith("tests/") and t.endswith(".py") and (work / t).is_file()})
     if not tests:
@@ -320,12 +365,18 @@ def implement(ctx, cfg, run_dir, log):
     ctx["new_tests"] = new_test_ids(cfg, work, ctx["base_head"], run_dir)
     if not ctx["new_tests"]:
         raise StageFailure("the agent added no new test: changing existing tests does not prove the change")
-    pkg = work / out["package"]
-    if not pkg.is_file() or pkg.name != f"mynews-{version}.zip":
-        raise StageFailure(f"package missing or wrong name: {pkg}")
-    with zipfile.ZipFile(pkg) as z:
-        if z.read("VERSION").decode().strip() != version:
-            raise StageFailure("VERSION inside the package does not match")
+    if cfg.app.name == "mynews":
+        pkg = work / out["package"]
+        if not pkg.is_file() or pkg.name != f"mynews-{version}.zip":
+            raise StageFailure(f"package missing or wrong name: {pkg}")
+        with zipfile.ZipFile(pkg) as z:
+            if z.read("VERSION").decode().strip() != version:
+                raise StageFailure("VERSION inside the package does not match")
+    else:
+        try:
+            pkg = cfg.app.build_package(work)
+        except ValueError as e:
+            raise StageFailure(str(e))
     changed = git(work, "status", "--porcelain")
     if not changed:
         raise StageFailure("no changes in the working tree")
@@ -341,7 +392,7 @@ def implement(ctx, cfg, run_dir, log):
 # ---------------------------------------------------------------- 3. test before
 def test_before(ctx, cfg, run_dir, log):
     if app_version(cfg) is None:
-        raise StageFailure(f"mynews is not answering at {cfg.app_url}; deploy a baseline first")
+        raise StageFailure(f"{cfg.app.name} is not answering at {cfg.app_url}; deploy a baseline first")
     r = run_tests(cfg, ctx, run_dir, "test_before")
     ctx["tests_before"] = r
     log(f"tests before: exit {r['exit_code']}, {r['failed']} failed, {r['passed']} passed")
@@ -469,10 +520,14 @@ def close(ctx, cfg, run_dir, log):
 def preflight(cfg: Config, first: int, last: int, dry_run: bool = False) -> None:
     """Fail fast, before any ticket change or agent work, if something the selected stages need is missing."""
     stages = range(first, last + 1)
-    if any(n in stages for n in (3, 4, 5)):
+    if cfg.app.uses_rag and 1 in stages:
+        rag_search(cfg, "preflight", 1)   # before any ticket change
+    needs_deployer = (3, 4, 5) if cfg.app.name == "mynews" else (2, 3, 4, 5)
+    if any(n in stages for n in needs_deployer):
         deployer_call(cfg, "get_status")  # raises StageFailure if unreachable or token rejected
+    if any(n in stages for n in (3, 4, 5)) and (2 not in stages or cfg.app.name == "mynews"):
         if app_version(cfg) is None:
-            raise StageFailure(f"mynews is not answering at {cfg.app_url}; deploy a baseline first")
+            raise StageFailure(f"{cfg.app.name} is not answering at {cfg.app_url}; deploy a baseline first")
     if any(n in stages for n in (1, 2, 4, 7)):
         check_login(cfg)
     if first <= 1 <= last and not dry_run:

@@ -66,19 +66,22 @@ def main() -> int:
     ap.add_argument("--to", type=int, choices=range(1, 8), metavar="N", default=7)
     ap.add_argument("--dry-run", action="store_true", help="no ticket writes, no git push, no ticket close")
     ap.add_argument("--no-push", action="store_true", help="commit locally but do not push to GitHub")
+    ap.add_argument("--app", choices=["mynews", "stockpulse"], help="application to work on (default: PIPELINE_APP or mynews)")
     args = ap.parse_args()
 
     first, last = (args.only, args.only) if args.only else (args.from_, args.to)
     if first > 1 and not args.run_id:
         ap.error("starting after stage 1 needs --run-id of an existing run")
 
-    cfg = Config.load()
+    cfg = Config.load(args.app) if args.app else Config.load()
     run_id = args.run_id or datetime.now().strftime("%Y%m%d-%H%M%S")
     run_dir = cfg.state_dir / run_id
     if first > 1 and not run_dir.exists():
         ap.error(f"no such run: {run_dir}")
     run_dir.mkdir(parents=True, exist_ok=True)
     ctx = load_ctx(run_dir, run_id, args)
+    if ctx.setdefault("app", cfg.app.name) != cfg.app.name:
+        ap.error(f"run {run_id} belongs to {ctx['app']}; add --app {ctx['app']}")
     logf = open(run_dir / "pipeline.log", "a", encoding="utf-8")
 
     def log(msg: str) -> None:

@@ -5,12 +5,12 @@ Clients must send:  Authorization: Bearer <DEPLOYER_TOKEN>
 """
 import hmac
 import os
+import sys
 from pathlib import Path
 
 import uvicorn
 from mcp.server.mcpserver import MCPServer
 
-from deployer import Config, Deployer, DeployError
 
 
 def load_dotenv(path: Path) -> None:
@@ -25,33 +25,48 @@ def load_dotenv(path: Path) -> None:
 
 load_dotenv(Path(__file__).resolve().parent.parent / ".env")
 
+APP = sys.argv[1] if len(sys.argv) > 1 else "mynews"
+if APP == "stockpulse":
+    from compose_deployer import Config, Deployer, DeployError
+    DEFAULT_PORT = "8767"
+else:
+    from deployer import Config, Deployer, DeployError
+    DEFAULT_PORT = "8765"
+
 deployer = Deployer(Config.from_env())
 
 mcp = MCPServer(
-    "mynews-deployer",
-    instructions=("Deploys new builds of the local 'mynews' web app. Use get_status first. "
-                  "apply_patch takes the absolute path of a mynews-<version>.zip package built by "
-                  "mynews/scripts/package.py; it stops the app, swaps the code, restarts it and verifies "
-                  "/health and /version, and automatically rolls back on failure."),
+    f"{APP}-deployer",
+    instructions=(f"Deploys new builds of the local '{APP}' app. Use get_status first. "
+                  f"apply_patch takes the absolute path of a {APP}-<version>.zip package; it swaps the code, "
+                  "restarts the app, verifies the version, and automatically rolls back on failure."),
 )
 
 
 @mcp.tool()
 def get_status() -> dict:
-    """Is mynews running, which version is running/deployed, and which backups exist."""
+    """Is the app running, which version is running/deployed, and which backups exist."""
     return deployer.status()
 
 
-@mcp.tool()
 def apply_patch(package_path: str) -> dict:
-    """Stop mynews, replace its code with the given zip package, start it, verify health + version.
+    """Replace the app's code with the given zip package, start it, verify health + version.
     Rolls back to the previous version if the new one fails to start. Returns ok=true/false with details."""
     return deployer.apply_patch(package_path)
 
 
+def apply_patch_stockpulse(package_path: str, fresh: bool = False) -> dict:
+    """Replace the app's code with the given zip package, upgrade the module and verify the version. Rolls back code
+    and database if it fails. fresh=true deletes the database first; use it only when asked to."""
+    return deployer.apply_patch(package_path, fresh=fresh)
+
+
+mcp.tool(name="apply_patch")(apply_patch_stockpulse if APP == "stockpulse" else apply_patch)
+
+
 @mcp.tool()
 def restart() -> dict:
-    """Restart the currently deployed mynews version."""
+    """Restart the currently deployed version."""
     try:
         return deployer.restart()
     except DeployError as e:
@@ -86,4 +101,4 @@ if __name__ == "__main__":
     if not token:
         raise SystemExit("DEPLOYER_TOKEN is not set (put it in factory/.env)")
     app = BearerAuth(mcp.streamable_http_app(stateless_http=True, json_response=True), token)
-    uvicorn.run(app, host="127.0.0.1", port=int(os.environ.get("DEPLOYER_PORT", "8765")))
+    uvicorn.run(app, host="127.0.0.1", port=int(os.environ.get(f"DEPLOYER_PORT_{APP.upper()}", DEFAULT_PORT)))

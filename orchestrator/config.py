@@ -6,13 +6,15 @@ import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from apps import APPS
+
 FACTORY = Path(__file__).resolve().parent.parent
 ROOT = FACTORY.parent   # holds factory/, mynews/ and runtime/ side by side
 MYNEWS = Path(os.environ.get("MYNEWS_REPO", ROOT / "mynews"))
 
 
 # Never handed to agents, their tests or the deployed app: those run code written from ticket text.
-SECRET_ENV = ("GITHUB_TOKEN", "DEPLOYER_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN")
+SECRET_ENV = ("GITHUB_TOKEN", "DEPLOYER_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "RAG_TOKEN")
 
 
 def clean_env(keep: tuple[str, ...] = ()) -> dict[str, str]:
@@ -44,7 +46,10 @@ def _find_claude() -> list[str]:
 @dataclass
 class Config:
     factory: Path = FACTORY
-    mynews_repo: Path = MYNEWS                              # dev checkout (source of the clone URL, venv, dist/)
+    app: object = APPS["mynews"]                            # see apps.py
+    app_repo: Path = MYNEWS                                 # dev checkout (source of the clone URL, venv, dist/)
+    rag_url: str = "http://127.0.0.1:8766/mcp"              # rag-service
+    rag_token: str = ""
     python: str = str(MYNEWS / ".venv" / "bin" / "python")  # has pytest + httpx + app deps
     package_dir: Path = MYNEWS / "dist"                     # the only dir the deployer accepts packages from
     app_url: str = "http://127.0.0.1:8000"
@@ -71,9 +76,19 @@ class Config:
     })
 
     @classmethod
-    def load(cls) -> "Config":
+    def load(cls, app_name: str | None = None) -> "Config":
         load_dotenv(FACTORY / ".env")
-        cfg = cls(deployer_token=os.environ.get("DEPLOYER_TOKEN", ""))
+        load_dotenv(FACTORY / "rag-service" / ".env")
+        app = APPS[app_name or os.environ.get("PIPELINE_APP", "mynews")]
+        cfg = cls(app=app, deployer_token=os.environ.get("DEPLOYER_TOKEN", ""),
+                  rag_token=os.environ.get("RAG_TOKEN", ""))
+        if app.name != "mynews":   # MyNews keeps the defaults above
+            cfg.app_repo = Path(os.environ.get(f"{app.name.upper()}_REPO", ROOT / app.name))
+            cfg.python = str(cfg.app_repo / ".venv" / "bin" / "python")
+            cfg.package_dir = cfg.app_repo / "dist"
+            cfg.app_url, cfg.deployer_url = app.app_url, app.deployer_url
+            cfg.prompts_dir = cfg.prompts_dir / app.name
+            os.environ["GITHUB_REPO"] = app.name   # read by the GitHub client here and in the MCP server
         cfg.assignee = os.environ.get("GITHUB_ASSIGNEE", cfg.assignee)
         cfg.broken_status = os.environ.get("GITHUB_BROKEN_STATUS", cfg.broken_status)
         if os.environ.get("RUNTIME_DIR"):
